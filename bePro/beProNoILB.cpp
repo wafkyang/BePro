@@ -6,7 +6,7 @@
 #include <map>
 #include <cmath>
 #include <algorithm>
-#include "multiLsh.h"
+#include "beProNoILB.h"
 #include "util/lz4.c"
 extern "C" {
 	#include "util/xdelta3/xdelta3.c"
@@ -16,23 +16,24 @@ extern "C" {
 #define FAST_CDC_CHUNINING
 using namespace std;
 
-// Without Benefit filtering means that all found blocks can be treated as similar blocks, 
-// that is, there is no lowerThreshold.
-// Only BF does not have it, others are not affected at all.
+// Without Index Load Balancer no longer controls search overhead and therefore no monitor
+// Mainly look up all the tables at the time of request to find the best block, other parts are not affected
+// Why not erase it, but the memory usage is small? 
+// This is because w/o ILB searches all the results, and on those datasets with high theoretical reduction rates, 
+// the results may be found matching 12 features, resulting in no need to insert
 
 int main(int argc, char* argv[]) {
 	if (argc != 7) {
-		cerr << "usage: ./SimDeltaNoBF [input_file] [window_size] [loweThreshold] [insertThreshold] [upperThreshold] [monitor]\n";
-		cerr << "e.g.: ./SimDeltaNoBF /dir/data 32 2 4 5 1024\n";
+		cerr << "usage: ./SimDeltaNoILB [input_file] [window_size] [loweThreshold] [insertThreshold] [upperThreshold] [monitor]\n";
+		cerr << "e.g.: ./SimDeltaNoILB /dir/data 32 2 4 5 1024\n";
 		cerr << "this method reads block from hardware one by one\n";
 		#ifdef USE_SEARCH_SIZE
 		std::cout << "use search size" <<std::endl;
 		#endif
 		exit(0);
 	}
-    cout << "---------------------SimDeltaNoBF-------------------------------" << endl;
+    cout << "---------------------SimDeltaNoILB-------------------------------" << endl;
 	cout  << "this method reads block from hardware one by one\n";
-
 	std::array<char, 100> timeString;
 	GetNowTime(timeString);
 	std::cout << timeString.data() << endl;
@@ -54,14 +55,14 @@ int main(int argc, char* argv[]) {
 	std::cout << "workload monitor threshold: \t" << monitor << endl;
     char* file_name = strrchr(filename, '/');
     if (file_name != nullptr) {
-        file_name++;  
+        file_name++;
 	}
 
 	std::string time_str(timeString.data(), 10);
 
 #ifdef CDF
     cout << "using CDF..." << endl;
-	std::string cdf_filename(std::string(file_name) + "_beProNoBF_fastCDC_cdf_" + time_str + ".csv");
+	std::string cdf_filename(std::string(file_name) + "_beProNoILB_fastCDC_cdf_" + time_str + ".csv");
 	std::ofstream cdf_file(cdf_filename, std::ios::out);
     cout << "the file of cdf is saved to: " << cdf_filename <<endl;
     cdf_file << "blockID," <<  "operate_type," << "ref_blockID," << "block_size," << "after_size,"<< std::endl;
@@ -69,7 +70,7 @@ int main(int argc, char* argv[]) {
 
 	map<XXH64_hash_t, int> dedup;
     std::vector<std::pair<int,int>> request_results;
-	SimDelta lsh(W, upperThreshold, monitor); // parameter	upperThreshold 5
+	SimDeltaNoILB lsh(W, upperThreshold, monitor); // parameter	upperThreshold 5
 	
 	unsigned long long total = 0;
 	// long long fp = 0, tp = 0, fn = 0, tn = 0;
@@ -147,7 +148,11 @@ int main(int argc, char* argv[]) {
 		gettimeofday(&request_time_s, NULL);
 		dcomp_lsh_ref = lsh.request((unsigned char*)block, tag, block_size);
 
-		request_results.push_back(std::make_pair(i,dcomp_lsh_ref));
+		if (tag >= lowerThreshold) {	// lowerthreshold 2
+            request_results.push_back(std::make_pair(i,dcomp_lsh_ref));
+		}else{
+            request_results.push_back(std::make_pair(i,-1));
+        }
 
 		if (tag <= insertThreshold) {	// insert threshold 4
 			lsh.insert(i);
@@ -287,9 +292,9 @@ int main(int argc, char* argv[]) {
 #endif
 
 #ifdef FAST_CDC_CHUNINING
-	const char *result_name = "_beProNoBF_CDC_result.csv";
+	const char *result_name = "_beProNoILB_CDC_result.csv";
 #else
-	const char *result_name = "_beProNoBF_result.csv";
+	const char *result_name = "_beProNoILB_result.csv";
 #endif
 	std::string result_filename(std::string(file_name) + result_name + time_str + ".csv");
 

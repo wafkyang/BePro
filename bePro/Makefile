@@ -5,10 +5,10 @@ CXX_FLAG = -pthread -std=c++17 -mcx16 -Wno-invalid-offsetof -latomic -lcrypto -l
 #  -D_FILE_OFFSET_BITS=64
 OPT_FLAG = -O2
 
-MLSH_SPLIT = ./multiLsh_split.cpp
-MLSHNOBF = ./multiLshNoBF.cpp
-MLSHNOILB = ./multiLshNoILB.cpp
-MLSHNOIM=./multiLshNoIM.cpp
+MLSH_SPLIT = ./bePro_split.cpp
+MLSHNOBF = ./beProNoBF.cpp
+MLSHNOILB = ./beProNoILB.cpp
+MLSHNOIM=./beProNoIM.cpp
 
 BEST_FIT = ./best-fit.cpp
 

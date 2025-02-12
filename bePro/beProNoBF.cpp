@@ -6,7 +6,7 @@
 #include <map>
 #include <cmath>
 #include <algorithm>
-#include "multiLshNoIM.h"
+#include "bePro.h"
 #include "util/lz4.c"
 extern "C" {
 	#include "util/xdelta3/xdelta3.c"
@@ -15,27 +15,27 @@ extern "C" {
 #define INF 987654321
 #define FAST_CDC_CHUNINING
 using namespace std;
-// Index Manager mainly controls the size of the index, mainly has two parts, 
-// the first part is to control the insertion, which is controlled by insertThreshold, 
-// and the second part is to erase, which is controlled by Monitor
-// Without IM, it is equivalent to inserting all blocks into the table and no more erasing blocks
+
+// Without Benefit filtering means that all found blocks can be treated as similar blocks, 
+// that is, there is no lowerThreshold.
+// Only BF does not have it, others are not affected at all.
 
 int main(int argc, char* argv[]) {
 	if (argc != 7) {
-		cerr << "usage: ./SimDeltaNoIM [input_file] [window_size] [loweThreshold] [insertThreshold] [upperThreshold] [monitor]\n";
-		cerr << "e.g.: ./SimDeltaNoIM /dir/data 32 2 4 5 1024\n";
+		cerr << "usage: ./SimDeltaNoBF [input_file] [window_size] [loweThreshold] [insertThreshold] [upperThreshold] [monitor]\n";
+		cerr << "e.g.: ./SimDeltaNoBF /dir/data 32 2 4 5 1024\n";
 		cerr << "this method reads block from hardware one by one\n";
 		#ifdef USE_SEARCH_SIZE
 		std::cout << "use search size" <<std::endl;
 		#endif
 		exit(0);
 	}
-    cout << "---------------------SimDeltaNoIM-------------------------------" << endl;
+    cout << "---------------------SimDeltaNoBF-------------------------------" << endl;
 	cout  << "this method reads block from hardware one by one\n";
 
 	std::array<char, 100> timeString;
 	GetNowTime(timeString);
-	cout << timeString.data() << endl;
+	std::cout << timeString.data() << endl;
 	struct timeval total_time_s, total_time_e;
 	struct timeval request_time_s, request_time_e;
 	
@@ -46,31 +46,30 @@ int main(int argc, char* argv[]) {
 	const int upperThreshold = atoi(argv[5]);
 	const int monitor = atoi(argv[6]);
 
-	cout << "input file: \t" << filename << endl;
-	cout << "windows size: \t" << W << endl;
-	cout << "lower Threshold: \t" << lowerThreshold << endl;
-	cout << "insert Threshold: \t" << insertThreshold << endl;
-	cout << "upper Threshold: \t" << upperThreshold << endl;
-	cout << "workload monitor threshold: \t" << monitor << endl;
-
-	char* file_name = strrchr(filename, '/');
+	std::cout << "input file: \t" << filename << endl;
+	std::cout << "windows size: \t" << W << endl;
+	std::cout << "lower Threshold: \t" << lowerThreshold << endl;
+	std::cout << "insert Threshold: \t" << insertThreshold << endl;
+	std::cout << "upper Threshold: \t" << upperThreshold << endl;
+	std::cout << "workload monitor threshold: \t" << monitor << endl;
+    char* file_name = strrchr(filename, '/');
     if (file_name != nullptr) {
-        file_name++;   
+        file_name++;  
 	}
 
 	std::string time_str(timeString.data(), 10);
 
 #ifdef CDF
     cout << "using CDF..." << endl;
-	std::string cdf_filename(std::string(file_name) + "_beProNoIM_fastCDC_cdf_" + time_str + ".csv");
+	std::string cdf_filename(std::string(file_name) + "_beProNoBF_fastCDC_cdf_" + time_str + ".csv");
 	std::ofstream cdf_file(cdf_filename, std::ios::out);
     cout << "the file of cdf is saved to: " << cdf_filename <<endl;
     cdf_file << "blockID," <<  "operate_type," << "ref_blockID," << "block_size," << "after_size,"<< std::endl;
 #endif
 
 	map<XXH64_hash_t, int> dedup;
-	std::vector<std::pair<int,int>> request_results;
-	SimDeltaNoIM lsh(W, upperThreshold, monitor); // parameter	upperThreshold 5
+    std::vector<std::pair<int,int>> request_results;
+	SimDelta lsh(W, upperThreshold, monitor); // parameter	upperThreshold 5
 	
 	unsigned long long total = 0;
 	// long long fp = 0, tp = 0, fn = 0, tn = 0;
@@ -116,7 +115,6 @@ int main(int argc, char* argv[]) {
 
 	for (int i = 0; i < N; ++i) {
 		struct timeval start_time, end_time;
-
 		// RECIPE r;
 		gettimeofday(&start_time, NULL);
 #ifdef FAST_CDC_CHUNINING
@@ -124,7 +122,7 @@ int main(int argc, char* argv[]) {
 		int read_status = fread(block, 1, block_size, seq_file);
 #else
 		memcpy(block, file_t.nextBlock(), block_size);
-#endif	
+#endif			
 		gettimeofday(&end_time, NULL);
 		readBlockTime += (end_time.tv_sec - start_time.tv_sec) * 1000000 + (end_time.tv_usec - start_time.tv_usec);
 		
@@ -147,17 +145,13 @@ int main(int argc, char* argv[]) {
 		int tag = -1;
 
 		gettimeofday(&request_time_s, NULL);
-		// dcomp_lsh_ref = lsh.request((unsigned char*)block.data(), tag);
 		dcomp_lsh_ref = lsh.request((unsigned char*)block, tag, block_size);
 
-		if (tag >= lowerThreshold) {	// lowerthreshold 2
-			request_results.push_back(std::make_pair(i,dcomp_lsh_ref));
-		}else {
-			request_results.push_back(std::make_pair(i,-1));
+		request_results.push_back(std::make_pair(i,dcomp_lsh_ref));
+
+		if (tag <= insertThreshold) {	// insert threshold 4
+			lsh.insert(i);
 		}
-
-		lsh.insert(i);
-
 		gettimeofday(&request_time_e, NULL);
 		requestTime += (request_time_e.tv_sec - request_time_s.tv_sec) * 1000000 + 
 						(request_time_e.tv_usec - request_time_s.tv_usec);
@@ -230,6 +224,7 @@ int main(int argc, char* argv[]) {
 #endif
         }
         if (i_comp++ % 5000 == 0) {
+			// fprintf(stderr, "%d/%lld\t\t%d/%d\r", i, N, lsh.getRebuildMonitor1(), lsh.getRebuildMonitor2());
 			std::cerr << i_comp << "/" << size_comp << "\r" << std::flush;
 		}
     }
@@ -292,13 +287,13 @@ int main(int argc, char* argv[]) {
 #endif
 
 #ifdef FAST_CDC_CHUNINING
-	const char *result_name = "_beProNoIM_CDC_result.csv";
+	const char *result_name = "_beProNoBF_CDC_result.csv";
 #else
-	const char *result_name = "_beProNoIM_result.csv";
+	const char *result_name = "_beProNoBF_result.csv";
 #endif
 	std::string result_filename(std::string(file_name) + result_name + time_str + ".csv");
 
-    std::ofstream result_file(result_filename, std::ios::out); 
+    std::ofstream result_file(result_filename, std::ios::out);
     cout << "the request_results of ref block is saved to: " << result_filename <<endl;
 	result_file << "blockID" << ",block_size" << ",ref_blockID" << ",ref_block_size" << "," << std::endl;
     for (const auto& result : request_results) {
@@ -314,4 +309,3 @@ int main(int argc, char* argv[]) {
     GetNowTime(timeString);
 	std::cout << timeString.data() << endl;
 }
-

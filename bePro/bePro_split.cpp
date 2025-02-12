@@ -6,7 +6,7 @@
 #include <map>
 #include <cmath>
 #include <algorithm>
-#include "multiLsh.h"
+#include "bePro.h"
 #include "util/lz4.c"
 extern "C" {
 	#include "util/xdelta3/xdelta3.c"

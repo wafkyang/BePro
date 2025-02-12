@@ -21,4 +21,4 @@ VM: [https://www.osboxes.org/vmware-images/](https://www.osboxes.org/vmware-imag
 
 SOF: [https://www.brentozar.com/archive/2015/10/how-to-download-the-stack-overflow-database-via-bittorrent/](https://www.brentozar.com/archive/2015/10/how-to-download-the-stack-overflow-database-via-bittorrent/ "SOF_2013")
 
-SYN: 10 synthetic SOF_2010 backups by simulating file addition/deletion/modify
+SYN: 10 synthetic backups of SOF_2010 by simulating file addition/deletion/modify
