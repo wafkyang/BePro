@@ -1,3 +1,6 @@
+#ifndef BEST_FIT_H
+#define BEST_FIT_H
+
 #include <iostream>
 #include <tuple>
 #include <limits>
@@ -10,38 +13,26 @@
 #include <random>
 #include <thread>
 #include <atomic>
-#include "util/xxhash.h"
 #include <sys/time.h>
+#include "util/xxhash.h"
+
 #ifndef BLOCK_SIZE
 	#define BLOCK_SIZE 8192
 #endif
-// // #define USE_LSH
-// #define USE_SEARCH_SIZE 1
-// // #define SEARCH_SIZE 1024
-// #define ADAPTIVE_SEARCH
-// #define ADAPTIVE_REBUILD
 
-using namespace std;
-
-bool compareByValue(const std::pair<int, int>& a, const std::pair<int, int>& b) {
-    return a.second > b.second;
+// Comparison function for sorting by value (descending order)
+inline bool compareByValue(const std::pair<int, int>& a, const std::pair<int, int>& b) {
+	return a.second > b.second;
 }
 
-void get_baseChunk(int start_id, int end_id, std::vector<int>& features, std::unordered_map<int, int>& mp){
-    if (!(start_id < end_id)) {
-        return;
-    }
-    // std::cout << "start_id: " << start_id <<"\t end_id: " << end_id <<std::endl;
-
-    // std::vector<int>::iterator start = features.begin() + start_id;
-    // std::vector<int>::iterator end = features.begin() + end_id;
-    // for (std::vector<int>::iterator it = start; it!=end; it++){
-    //     mp[*it]++;
-    // }
-    for (int i = start_id; i < end_id; i++){
-        mp[features[i]]++;
-    }
-
+// Get base chunk features (helper function for parallel processing)
+inline void get_baseChunk(int start_id, int end_id, const std::vector<int>& features, std::unordered_map<int, int>& mp) {
+	if (start_id >= end_id) {
+		return;
+	}
+	for (int i = start_id; i < end_id; i++) {
+		mp[features[i]]++;
+	}
 }
 
 class BruteSimDelta {
@@ -247,23 +238,26 @@ void BruteSimDelta::insert(int label) {
 void BruteSimDelta::calMemory() {
 	uint64_t memoryOverhead = 0;
 	for (int i = 0; i < FEATURE_NUM; i++) {
-		for (auto it = featureTable[i].begin(); it != featureTable[i].end(); it++) {
-			memoryOverhead += sizeof(uint32_t) + sizeof(int) * it->second.size();
+		for (const auto& pair : featureTable[i]) {
+			memoryOverhead += sizeof(uint32_t) + sizeof(int) * pair.second.size();
 		}
 	}
-	int memory_MB = memoryOverhead / (1024 * 1024);
-	int memory_KB = (memoryOverhead % (1024 * 1024)) / 1024;
-	int memory_B = memoryOverhead % 1024;
-	cout << "Memory Overhead : " << memory_MB << "MB " << memory_KB << "KB "<< memory_B << "B" << endl;
+	
+	const int memory_MB = memoryOverhead / (1024 * 1024);
+	const int memory_KB = (memoryOverhead % (1024 * 1024)) / 1024;
+	const int memory_B = memoryOverhead % 1024;
+	
+	std::cout << "Memory Overhead: " << memory_MB << "MB " << memory_KB << "KB " << memory_B << "B" << std::endl;
+	std::cout << "Calculate FingerPrint Time: " << produce_time / 1000000 << "s " 
+			  << produce_time % 1000000 / 1000 << "ms " 
+			  << produce_time % 1000 << "us" << std::endl;
+	std::cout << "Search Reference Block Time: " << index_time / 1000000 << "s " 
+			  << index_time % 1000000 / 1000 << "ms " 
+			  << index_time % 1000 << "us" << std::endl;
+	std::cout << "Insert Time: " << insert_time / 1000000 << "s " 
+			  << insert_time % 1000000 / 1000 << "ms " 
+			  << insert_time % 1000 << "us" << std::endl;
+}
 
-	cout << "Calculate FingerPrint Time : " << produce_time / 1000000  << "s " 
-											<< produce_time % 1000000 / 1000 << "ms " 
-											<< produce_time % 1000 << "us" << endl;
-	cout << "Search Reference Block Time : " << index_time / 1000000  << "s " 
-											<< index_time % 1000000 / 1000 << "ms " 
-											<< index_time % 1000 << "us" << endl;
-	cout << "Insert Time : " 				<< insert_time / 1000000  << "s " 
-											<< insert_time % 1000000 / 1000 << "ms " 
-											<< insert_time % 1000 << "us" << endl;
-
+#endif  // BEST_FIT_H
 }

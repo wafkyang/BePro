@@ -50,8 +50,8 @@ class SimDeltaNoMonitor {
 	uint64_t getIndexingTime()	{return (index_time + insert_time);}
 	uint64_t getMemoryOverhead()	{return memoryOverhead;}
 	uint64_t currentBlockId = 0;
-	uint64_t earseCnt = 0;
-	uint64_t insertCnt;
+	uint64_t eraseCnt = 0;      // Count of erase operations
+	uint64_t insertCnt = 0;      // Count of insert operations
 	SimDeltaNoMonitor(int _W, int _FEATURE_NUM, int _MONITOR) {
 		gen1 = std::mt19937(922);
 		gen2 = std::mt19937(314159);
@@ -67,8 +67,8 @@ class SimDeltaNoMonitor {
 
 		feature = new uint32_t[FEATURE_NUM];
         featureTable = new std::unordered_map<uint32_t, std::vector<int>>[FEATURE_NUM];
-		#ifdef EARSE_TABLE
-		std::cout << "using earse table, the init earseCnt is: " << earseCnt << std::endl;
+		#ifdef ERASE_TABLE
+		std::cout << "Using erase table, initial eraseCnt: " << eraseCnt << std::endl;
 		#endif
         // featureTableCache = new std::unordered_map<uint32_t, LFUCacheList<int, void>>[FEATURE_NUM];
 
@@ -83,7 +83,7 @@ class SimDeltaNoMonitor {
 
 	}
 	~SimDeltaNoMonitor() {
-		cout << "SimDeltaNoMonitor earse count : " << earseCnt << endl;
+		std::cout << "SimDeltaNoMonitor erase count: " << eraseCnt << std::endl;
 
 		delete[] TRANSPOSE_M;
 		delete[] TRANSPOSE_A;
@@ -226,7 +226,7 @@ int SimDeltaNoMonitor::request(unsigned char* ptr, int &tag, int block_size) {
         // If the target value is found, erase is used to remove all elements 
 		// from the beginning of the vector before this iterator
         if (it != table.end()) {
-            earseCnt++;
+            eraseCnt++;
             table.erase(table.begin(), it);
         }
         table_size = table.size();

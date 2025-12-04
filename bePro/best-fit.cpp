@@ -7,25 +7,24 @@
 #include <cmath>
 #include <algorithm>
 #include <mutex>
+#include <cstring>
+#include <iomanip>
 #include "best-fit.h"
 #include "util/lz4.c"
 extern "C" {
 	#include "util/xdelta3/xdelta3.c"
 }
 #include "util/tools.h"
+
 #define INF 987654321
 // #define USE_MEMORY
 #define FAST_CDC_CHUNINING
 
 const int num_Threads = 30;
 
-using namespace std;
-
-// std::stack<int> myStack;
 std::mutex mtx;
-// std::condition_variable cv;
 
-typedef struct BRUTE_PARAMS{
+struct BRUTE_PARAMS {
     char* file_name;
 #ifdef USE_MEMORY
     std::vector<std::array<char, BLOCK_SIZE>>* blocks;
@@ -44,9 +43,7 @@ typedef struct BRUTE_PARAMS{
 	uint64_t* deltaReduce;
 	uint64_t* deltaCnt;
 
-	// int *best_block;
-	// int *after_size;
-}BRUTE_PARAMS;
+};
 
 // 执行xdelta的函数，带有多个参数
 void xdelta_exe(BRUTE_PARAMS& brute_params, std::ofstream& bestFitBlocks) {
@@ -150,12 +147,13 @@ void xdelta_exe(BRUTE_PARAMS& brute_params, std::ofstream& bestFitBlocks) {
 
 int main(int argc, char* argv[]) {
 	if (argc != 4) {
-		cerr << "usage: ./BruteSimDelta [input_file] [window_size] [feature_Num]\n";
-		cerr << "this method reads block from hardware one by one\n";
-		exit(0);
+		std::cerr << "Usage: ./BruteSimDelta [input_file] [window_size] [feature_Num]\n";
+		std::cerr << "This method reads blocks from hardware one by one\n";
+		return 1;
 	}
-    std::cout << "---------------------Test BruteSimDelta-------------------------------" << std::endl;
-	std::cout  << "this method reads block from hardware one by one\n";
+	
+	std::cout << "---------------------Test BruteSimDelta-------------------------------" << std::endl;
+	std::cout << "This method reads blocks from hardware one by one" << std::endl;
 
 	std::array<char, 100> timeString;
 	GetNowTime(timeString);
@@ -163,18 +161,20 @@ int main(int argc, char* argv[]) {
 	struct timeval total_time_s, total_time_e;
 	struct timeval request_time_s, request_time_e;
 	
-	char* filename = argv[1];
-	int W = atoi(argv[2]);
-	int feature_Num = atoi(argv[3]);
+	const char* filename = argv[1];
+	const int W = atoi(argv[2]);
+	const int feature_Num = atoi(argv[3]);
 
-	std::cout << "input file: \t" << filename << std::endl;
-	std::cout << "windows size: \t" << W << std::endl;
-	std::cout << "feature number: \t" << feature_Num << std::endl;
-	std::cout << "number of threads: \t" << num_Threads << std::endl;
+	std::cout << "Input file: " << filename << std::endl;
+	std::cout << "Window size: " << W << std::endl;
+	std::cout << "Feature number: " << feature_Num << std::endl;
+	std::cout << "Number of threads: " << num_Threads << std::endl;
 
-	char* file_name = strrchr(filename, '/');
-    if (file_name != nullptr) {
-        file_name++; // 去除目录分隔符    
+	const char* file_name = strrchr(filename, '/');
+	if (file_name != nullptr) {
+		file_name++;
+	} else {
+		file_name = filename;
 	}
 
     // 将 vector 写入文件
@@ -187,9 +187,9 @@ int main(int argc, char* argv[]) {
 	bestFitBlocks << "blockID,"  << "operate_type," << "ref_blockIDs," << "block_size,"<< "after_size," << std::endl;
     std::cout << "best_fit blocks have been saved to file, dedup is itself, delta is the result blocks, others is -1.\n"; // 最终的基块
 
-	map<XXH64_hash_t, int> dedup;
-    std::vector<std::pair<int, std::vector<int>>> request_results;
-	BruteSimDelta lsh(W, feature_Num); // parameter
+	std::map<XXH64_hash_t, int> dedup;
+	std::vector<std::pair<int, std::vector<int>>> request_results;
+	BruteSimDelta lsh(W, feature_Num);
 
 	uint64_t total = 0;
 	// long long fp = 0, tp = 0, fn = 0, tn = 0;
@@ -214,8 +214,11 @@ int main(int argc, char* argv[]) {
 	N = chunks_offset.size() - 1;
 	fileSize = chunks_offset[N];
 
-	FILE *seq_file = fopen(filename, "r+");
-	// FILE *aux_file = fopen(filename, "r+");
+	FILE* seq_file = fopen(filename, "rb");
+	if (!seq_file) {
+		std::cerr << "Error: Cannot open file for reading" << std::endl;
+		return 1;
+	}
 	char block[MaxSize];
 	char aux_block[MaxSize];
 	// char *block = (char *)malloc(MaxSize);
@@ -246,8 +249,11 @@ int main(int argc, char* argv[]) {
 		// RECIPE r;
 		gettimeofday(&start_time, NULL);
 #ifdef FAST_CDC_CHUNINING
-		block_size = chunks_offset[i+1] - chunks_offset[i];
-		int read_status = fread(block, 1, block_size, seq_file);
+		block_size = static_cast<int>(chunks_offset[i+1] - chunks_offset[i]);
+		if (fread(block, 1, block_size, seq_file) != static_cast<size_t>(block_size)) {
+			std::cerr << "Warning: Failed to read block " << i << std::endl;
+			continue;
+		}
 #else
 		memcpy(block, file_t.nextBlock(), block_size);
 #endif	
@@ -276,7 +282,7 @@ int main(int argc, char* argv[]) {
 		int tag = -1;
 		gettimeofday(&request_time_s, NULL);
 
-        std::vector<int> all_results = lsh.request((unsigned char*)block, tag, block_size);
+		std::vector<int> all_results = lsh.request(reinterpret_cast<unsigned char*>(block), tag, block_size);
 		request_results.push_back(std::make_pair(i, all_results));
         
 		if (all_results.empty()){
@@ -491,11 +497,12 @@ std::cout << "start compression..." << std::endl;
                             << dedupTime % 1000000 / 1000 << "ms " 
                             << dedupTime % 1000 << "us" << endl;
 
-	printf("Trace: %s\n", argv[1]);
-	printf("method: BruteSimDelta_test, W = %d, feature_Num = %d\n", 
-								W, feature_Num);
-    double drr = (double)total * 100 / fileSize;
-	printf("Final size: %llu/%llu (%.2lf%%)(%.2lf)\n", total, fileSize, drr, 100 / drr);
+	std::cout << "Trace: " << argv[1] << std::endl;
+	std::cout << "Method: BruteSimDelta_test, W = " << W << ", feature_Num = " << feature_Num << std::endl;
+	const double drr = (static_cast<double>(total) * 100.0) / fileSize;
+	std::cout << "Final size: " << total << "/" << fileSize << " (" 
+			  << std::fixed << std::setprecision(2) << drr << "%) ("
+			  << (100.0 / drr) << "x)" << std::endl;
 
 	// cout << "fn : " << fn << " fp : " << fp << " tp : " << tp << " tn : " << tn << endl;
 
@@ -506,12 +513,13 @@ std::cout << "start compression..." << std::endl;
                             << selfTime % 1000000 / 1000 << "ms " 
                             << selfTime % 1000 << "us" << endl;
 
-	cout << "Delta Size : " << deltaReduce << "\tSelf Size : " << selfReduce << endl;
-	cout << "Delta Count : " << deltaCnt << "\t Self Count : " << selfCnt << endl;
-	cout << "Dedup Count : " << dedupCnt << "\t Insert SF Count : " << insertCnt << endl;
+	std::cout << "Delta size: " << deltaReduce << "\tSelf size: " << selfReduce << std::endl;
+	std::cout << "Delta count: " << deltaCnt << "\tSelf count: " << selfCnt << std::endl;
+	std::cout << "Dedup count: " << dedupCnt << "\tInsert SF count: " << insertCnt << std::endl;
 	
 	lsh.calMemory();
 	GetNowTime(timeString);
-	cout << timeString.data() << endl;
-
+	std::cout << timeString.data() << std::endl;
+	
+	return 0;
 }

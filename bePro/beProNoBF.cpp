@@ -6,15 +6,17 @@
 #include <map>
 #include <cmath>
 #include <algorithm>
+#include <cstring>
+#include <iomanip>
 #include "bePro.h"
 #include "util/lz4.c"
 extern "C" {
 	#include "util/xdelta3/xdelta3.c"
 }
 #include "util/tools.h"
+
 #define INF 987654321
 #define FAST_CDC_CHUNINING
-using namespace std;
 
 // Without Benefit filtering means that all found blocks can be treated as similar blocks, 
 // that is, there is no lowerThreshold.
@@ -22,16 +24,17 @@ using namespace std;
 
 int main(int argc, char* argv[]) {
 	if (argc != 7) {
-		cerr << "usage: ./SimDeltaNoBF [input_file] [window_size] [loweThreshold] [insertThreshold] [upperThreshold] [monitor]\n";
-		cerr << "e.g.: ./SimDeltaNoBF /dir/data 32 2 4 5 1024\n";
-		cerr << "this method reads block from hardware one by one\n";
+		std::cerr << "Usage: ./SimDeltaNoBF [input_file] [window_size] [lowerThreshold] [insertThreshold] [upperThreshold] [monitor]\n";
+		std::cerr << "Example: ./SimDeltaNoBF /dir/data 32 2 4 5 1024\n";
+		std::cerr << "This method reads blocks from hardware one by one\n";
 		#ifdef USE_SEARCH_SIZE
-		std::cout << "use search size" <<std::endl;
+		std::cout << "Using search size" << std::endl;
 		#endif
-		exit(0);
+		return 1;
 	}
-    cout << "---------------------SimDeltaNoBF-------------------------------" << endl;
-	cout  << "this method reads block from hardware one by one\n";
+	
+	std::cout << "---------------------SimDeltaNoBF-------------------------------" << std::endl;
+	std::cout << "This method reads blocks from hardware one by one" << std::endl;
 
 	std::array<char, 100> timeString;
 	GetNowTime(timeString);
@@ -39,22 +42,25 @@ int main(int argc, char* argv[]) {
 	struct timeval total_time_s, total_time_e;
 	struct timeval request_time_s, request_time_e;
 	
-	char* filename = argv[1];
+	const char* filename = argv[1];
 	const int W = atoi(argv[2]);
 	const int lowerThreshold = atoi(argv[3]);
 	const int insertThreshold = atoi(argv[4]);
 	const int upperThreshold = atoi(argv[5]);
 	const int monitor = atoi(argv[6]);
 
-	std::cout << "input file: \t" << filename << endl;
-	std::cout << "windows size: \t" << W << endl;
-	std::cout << "lower Threshold: \t" << lowerThreshold << endl;
-	std::cout << "insert Threshold: \t" << insertThreshold << endl;
-	std::cout << "upper Threshold: \t" << upperThreshold << endl;
-	std::cout << "workload monitor threshold: \t" << monitor << endl;
-    char* file_name = strrchr(filename, '/');
-    if (file_name != nullptr) {
-        file_name++;  
+	std::cout << "Input file: " << filename << std::endl;
+	std::cout << "Window size: " << W << std::endl;
+	std::cout << "Lower threshold: " << lowerThreshold << std::endl;
+	std::cout << "Insert threshold: " << insertThreshold << std::endl;
+	std::cout << "Upper threshold: " << upperThreshold << std::endl;
+	std::cout << "Workload monitor threshold: " << monitor << std::endl;
+	
+	const char* file_name = strrchr(filename, '/');
+	if (file_name != nullptr) {
+		file_name++;
+	} else {
+		file_name = filename;
 	}
 
 	std::string time_str(timeString.data(), 10);
@@ -67,11 +73,11 @@ int main(int argc, char* argv[]) {
     cdf_file << "blockID," <<  "operate_type," << "ref_blockID," << "block_size," << "after_size,"<< std::endl;
 #endif
 
-	map<XXH64_hash_t, int> dedup;
-    std::vector<std::pair<int,int>> request_results;
-	SimDelta lsh(W, upperThreshold, monitor); // parameter	upperThreshold 5
+	std::map<XXH64_hash_t, int> dedup;
+	std::vector<std::pair<int, int>> request_results;
+	SimDelta lsh(W, upperThreshold, monitor);
 	
-	unsigned long long total = 0;
+	uint64_t total = 0;
 	// long long fp = 0, tp = 0, fn = 0, tn = 0;
 	uint64_t readBlockTime = 0, dedupTime = 0;
 	uint64_t deltaTime = 0,  selfTime = 0;
@@ -94,8 +100,12 @@ int main(int argc, char* argv[]) {
 	N = chunks_offset.size() - 1;
 	fileSize = chunks_offset[N];
 
-	FILE *seq_file = fopen(filename, "r+");
-	FILE *aux_file = fopen(filename, "r+");
+	FILE* seq_file = fopen(filename, "rb");
+	FILE* aux_file = fopen(filename, "rb");
+	if (!seq_file || !aux_file) {
+		std::cerr << "Error: Cannot open file for reading" << std::endl;
+		return 1;
+	}
 	char block[MaxSize];
 	char aux_block[MaxSize];
 	// char *block = (char *)malloc(MaxSize);
@@ -111,15 +121,18 @@ int main(int argc, char* argv[]) {
 	// char *block = (char *)malloc(block_size);
 	// char *aux_block = (char *)malloc(block_size);
 #endif
-	cout << "the number of the blocks of the file is: " << N << endl;
+	std::cout << "Number of blocks in file: " << N << std::endl;
 
 	for (int i = 0; i < N; ++i) {
 		struct timeval start_time, end_time;
 		// RECIPE r;
 		gettimeofday(&start_time, NULL);
 #ifdef FAST_CDC_CHUNINING
-		block_size = chunks_offset[i+1] - chunks_offset[i];
-		int read_status = fread(block, 1, block_size, seq_file);
+		block_size = static_cast<int>(chunks_offset[i+1] - chunks_offset[i]);
+		if (fread(block, 1, block_size, seq_file) != static_cast<size_t>(block_size)) {
+			std::cerr << "Warning: Failed to read block " << i << std::endl;
+			continue;
+		}
 #else
 		memcpy(block, file_t.nextBlock(), block_size);
 #endif			
@@ -145,9 +158,9 @@ int main(int argc, char* argv[]) {
 		int tag = -1;
 
 		gettimeofday(&request_time_s, NULL);
-		dcomp_lsh_ref = lsh.request((unsigned char*)block, tag, block_size);
+		dcomp_lsh_ref = lsh.request(reinterpret_cast<unsigned char*>(block), tag, block_size);
 
-		request_results.push_back(std::make_pair(i,dcomp_lsh_ref));
+		request_results.push_back(std::make_pair(i, dcomp_lsh_ref));
 
 		if (tag <= insertThreshold) {	// insert threshold 4
 			lsh.insert(i);
@@ -252,11 +265,13 @@ int main(int argc, char* argv[]) {
                             << dedupTime % 1000000 / 1000 << "ms " 
                             << dedupTime % 1000 << "us" << endl;
 
-	printf("Trace: %s\n", argv[1]);
-	printf("method: SimDelta, W = %d, lowerThreshold = %d, insertThreshold = %d, upperThreshold = %d\n", 
-								W, lowerThreshold, 		insertThreshold,	  upperThreshold);
-	double dataReductionRatio = (double)total * 100 / fileSize;
-	printf("Final size: %llu/%llu (%.2lf%%)(%.2lf)\n", total, fileSize, dataReductionRatio, 100 / dataReductionRatio);
+	std::cout << "Trace: " << argv[1] << std::endl;
+	std::cout << "Method: SimDelta, W = " << W << ", lowerThreshold = " << lowerThreshold
+			  << ", insertThreshold = " << insertThreshold << ", upperThreshold = " << upperThreshold << std::endl;
+	const double dataReductionRatio = (static_cast<double>(total) * 100.0) / fileSize;
+	std::cout << "Final size: " << total << "/" << fileSize << " (" 
+			  << std::fixed << std::setprecision(2) << dataReductionRatio << "%) ("
+			  << (100.0 / dataReductionRatio) << "x)" << std::endl;
 
 	// cout << "fn : " << fn << " fp : " << fp << " tp : " << tp << " tn : " << tn << endl;
 
@@ -267,20 +282,36 @@ int main(int argc, char* argv[]) {
                             << selfTime % 1000000 / 1000 << "ms " 
                             << selfTime % 1000 << "us" << endl;
 
-	std::cout << "Delta Size : " << deltaReduce << "\tSelf Size : " << selfReduce << endl;
-	std::cout << "Delta Count : " << deltaCnt << "\t Self Count : " << selfCnt << endl;
-	std::cout << "Dedup Count : " << dedupCnt << "\t Insert SF Count : " << insertCnt << endl;
+	std::cout << "Delta size: " << deltaReduce << "\tSelf size: " << selfReduce << std::endl;
+	std::cout << "Delta count: " << deltaCnt << "\tSelf count: " << selfCnt << std::endl;
+	std::cout << "Dedup count: " << dedupCnt << "\tInsert SF count: " << insertCnt << std::endl;
 
 	lsh.calMemory();
 
-	std::cout << "DRR: " << 100 / dataReductionRatio << 
-			"\tDCE: " << (double)deltaReduce / deltaCnt << 
-			"\tSRC: " << (double)deltaCnt / (N-dedupCnt) << endl;
-	std::cout <<	"AFT: " << (double)(lsh.getFeatureTime()) / (N-dedupCnt) <<
-			"\tAIT: " << (double)(lsh.getIndexingTime()) / (N-dedupCnt) <<
-			"\tADT: " << (double)(deltaTime) / deltaCnt << endl;
-	std::cout << "FME: " << (double)(lsh.getMemoryOverhead()) / fileSize <<
-			"\tThroughput: " << (double)fileSize / (lsh.getFeatureTime() + lsh.getIndexingTime() + deltaTime + readBlockTime + dedupTime) << endl;
+	const long long non_dedup_blocks = N - dedupCnt;
+	if (non_dedup_blocks > 0) {
+		std::cout << "DRR: " << (100.0 / dataReductionRatio) << "\tDCE: ";
+		if (deltaCnt > 0) {
+			std::cout << (static_cast<double>(deltaReduce) / deltaCnt);
+		} else {
+			std::cout << "0";
+		}
+		std::cout << "\tSRC: " << (static_cast<double>(deltaCnt) / non_dedup_blocks) << std::endl;
+		std::cout << "AFT: " << (static_cast<double>(lsh.getFeatureTime()) / non_dedup_blocks)
+				  << "\tAIT: " << (static_cast<double>(lsh.getIndexingTime()) / non_dedup_blocks);
+		if (deltaCnt > 0) {
+			std::cout << "\tADT: " << (static_cast<double>(deltaTime) / deltaCnt) << std::endl;
+		} else {
+			std::cout << "\tADT: 0" << std::endl;
+		}
+	}
+	
+	const uint64_t total_processing_time = lsh.getFeatureTime() + lsh.getIndexingTime() + 
+										   deltaTime + readBlockTime + dedupTime;
+	if (total_processing_time > 0) {
+		std::cout << "FME: " << (static_cast<double>(lsh.getMemoryOverhead()) / fileSize)
+				  << "\tThroughput: " << (static_cast<double>(fileSize) / total_processing_time) << std::endl;
+	}
 
 #ifdef CDF
     cdf_file.close();
@@ -306,6 +337,8 @@ int main(int argc, char* argv[]) {
     result_file.close();
     std::cout << "results save successed!" << std::endl;
 
-    GetNowTime(timeString);
-	std::cout << timeString.data() << endl;
+	GetNowTime(timeString);
+	std::cout << timeString.data() << std::endl;
+	
+	return 0;
 }

@@ -58,8 +58,8 @@ class SimDeltaNoIM {
 	uint64_t getIndexingTime()	{return (index_time + insert_time);}
 	uint64_t getMemoryOverhead()	{return memoryOverhead;}
 	uint64_t currentBlockId = 0;
-	uint64_t earseCnt = 0;
-	uint64_t insertCnt;
+	uint64_t eraseCnt = 0;      // Count of erase operations
+	uint64_t insertCnt = 0;      // Count of insert operations
 	SimDeltaNoIM(int _W, int _FEATURE_NUM, int _MONITOR) {
 		gen1 = std::mt19937(922);
 		gen2 = std::mt19937(314159);
@@ -96,7 +96,7 @@ class SimDeltaNoIM {
 		}
 
 		delete[] search_num_per_Table;
-		cout << "SimDeltaNoIM earse count : " << earseCnt << endl;
+		std::cout << "SimDeltaNoIM erase count: " << eraseCnt << std::endl;
 
 		delete[] TRANSPOSE_M;
 		delete[] TRANSPOSE_A;
