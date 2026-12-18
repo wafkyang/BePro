@@ -1,30 +1,38 @@
-
+# Build artifacts
+build/
+bePro/.obj/
+bePro/bepro
+bePro/bestfit
+bePro/mlsh_*
+bePro/bestfit_*
+fastcdc-c/fastcdc64
 *.o
 *.obj
 *.exe
 *.out
 *.dll
 *.so
+*.dylib
 *.a
 
+# Generated experiment outputs
+*.csv
+*.log
+
+# IDE / OS metadata
+.DS_Store
 .vscode/
 .vs/
 *.suo
 *.ncb
 *.ilk
 *.pdb
-
-
 *~
 .#*
 *.swp
 *.swo
 
-
-*.log
-
-
+# Package manager & local config
 .vcpkg/
 .conan/
-
 config.ini
