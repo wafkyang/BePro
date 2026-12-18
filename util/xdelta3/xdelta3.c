@@ -5499,112 +5499,123 @@ XD3_TEMPLATE(xd3_string_match_) (xd3_stream *stream)
 
 #ifndef XDELTA3_COMPRESS
 #define XDELTA3_COMPRESS
-int xdelta3_compress(char* InFile, int InSize, char* SrcFile, int SrcSize, char* OutFile, int encode) {
-	int BufSize = 0x1000;
-	int OutSize = 0;
+int xdelta3_compress_bounded(const char* InFile, int InSize, const char* SrcFile, int SrcSize, char* OutFile, int OutCapacity, int encode) {
+	if (InFile == NULL || SrcFile == NULL || OutFile == NULL || InSize < 0 || SrcSize < 0 || OutCapacity <= 0) {
+		return -1;
+	}
 
-	int r, ret;
+	int BufSize = 125 * XD3_ALLOCSIZE;
+	int OutSize = 0;
+	int in_offset = 0;
+	int ret = 0;
+	int stream_configured = 0;
+
 	xd3_stream stream;
 	xd3_config config;
 	xd3_source source;
-	void* Input_Buf;
-	int Input_Buf_Read;
+	void* Input_Buf = NULL;
+	void* Src_Buf = NULL;
+	int Input_Buf_Read = 0;
 
-	if (BufSize < 125 * XD3_ALLOCSIZE)
-		BufSize = 125 * XD3_ALLOCSIZE;
-
-	memset (&stream, 0, sizeof (stream));
-	memset (&source, 0, sizeof (source));
+	memset(&stream, 0, sizeof(stream));
+	memset(&source, 0, sizeof(source));
 
 	xd3_init_config(&config, XD3_ADLER32);
-	config.winsize = BufSize;
-	xd3_config_stream(&stream, &config);
+	config.winsize = (usize_t)BufSize;
+	if (xd3_config_stream(&stream, &config) != 0) {
+		return -1;
+	}
+	stream_configured = 1;
 
-	source.blksize = BufSize;
-	source.curblk = (const unsigned char*)malloc(source.blksize);
+	source.blksize = (usize_t)BufSize;
+	Src_Buf = malloc(source.blksize);
+	Input_Buf = malloc((size_t)BufSize);
+	if (Src_Buf == NULL || Input_Buf == NULL) {
+		OutSize = -1;
+		goto cleanup;
+	}
+	source.curblk = (const unsigned char*)Src_Buf;
 
-	/* Load 1st block of stream. */
-	source.onblk = MIN(source.blksize, SrcSize);
-	memcpy((void*)source.curblk, SrcFile, source.onblk);
-	SrcSize -= source.onblk;
+	/* Load 1st block of source stream. */
+	source.onblk = (usize_t)MIN(BufSize, SrcSize);
+	if (source.onblk > 0) {
+		memcpy(Src_Buf, SrcFile, source.onblk);
+	}
 	source.curblkno = 0;
-	/* Set the stream. */
-	xd3_set_source(&stream, &source);
+	if (xd3_set_source(&stream, &source) != 0) {
+		OutSize = -1;
+		goto cleanup;
+	}
 
-	Input_Buf = malloc(BufSize);
-
-	do
-	{
-		Input_Buf_Read = MIN(BufSize, InSize);
-		memcpy(Input_Buf, InFile, Input_Buf_Read);
-		if (Input_Buf_Read < BufSize)
-		{
+	do {
+		int remaining = InSize - in_offset;
+		Input_Buf_Read = MIN(BufSize, remaining);
+		if (Input_Buf_Read > 0) {
+			memcpy(Input_Buf, InFile + in_offset, (size_t)Input_Buf_Read);
+			in_offset += Input_Buf_Read;
+		}
+		if (in_offset >= InSize) {
 			xd3_set_flags(&stream, XD3_FLUSH | stream.flags);
 		}
-		xd3_avail_input(&stream, (const unsigned char*)Input_Buf, Input_Buf_Read);
+		xd3_avail_input(&stream, (const unsigned char*)Input_Buf, (usize_t)Input_Buf_Read);
 
 process:
-		if (encode)
+		if (encode) {
 			ret = xd3_encode_input(&stream);
-		else
+		} else {
 			ret = xd3_decode_input(&stream);
-
-		switch (ret)
-		{
-			case XD3_INPUT:
-				{
-					continue;
-				}
-
-			case XD3_OUTPUT:
-				{
-					memcpy(OutFile + OutSize, stream.next_out, stream.avail_out);
-					OutSize += stream.avail_out;
-					xd3_consume_output(&stream);
-					goto process;
-				}
-
-			case XD3_GETSRCBLK:
-				{
-					source.onblk = MIN(source.blksize, SrcSize);
-					memcpy((void*)source.curblk, SrcFile + source.blksize * source.getblkno, source.onblk);
-					SrcSize -= source.onblk;
-					source.curblkno = source.getblkno;
-					goto process;
-				}
-
-			case XD3_GOTHEADER:
-				{
-					goto process;
-				}
-
-			case XD3_WINSTART:
-				{
-					goto process;
-				}
-
-			case XD3_WINFINISH:
-				{
-					goto process;
-				}
-
-			default:
-				{
-					return ret;
-				}
-
 		}
 
-	}
-	while (Input_Buf_Read == BufSize);
+		switch (ret) {
+			case XD3_INPUT:
+				continue;
 
+			case XD3_OUTPUT:
+				if ((size_t)OutSize + (size_t)stream.avail_out > (size_t)OutCapacity) {
+					OutSize = -1;
+					goto cleanup;
+				}
+				memcpy(OutFile + OutSize, stream.next_out, stream.avail_out);
+				OutSize += (int)stream.avail_out;
+				xd3_consume_output(&stream);
+				goto process;
+
+			case XD3_GETSRCBLK: {
+				xoff_t byte_off = (xoff_t)source.blksize * source.getblkno;
+				if (byte_off >= (xoff_t)SrcSize) {
+					source.onblk = 0;
+				} else {
+					int avail_src = SrcSize - (int)byte_off;
+					source.onblk = (usize_t)MIN(BufSize, avail_src);
+					memcpy(Src_Buf, SrcFile + byte_off, source.onblk);
+				}
+				source.curblkno = source.getblkno;
+				goto process;
+			}
+
+			case XD3_GOTHEADER:
+			case XD3_WINSTART:
+			case XD3_WINFINISH:
+				goto process;
+
+			default:
+				OutSize = -1;
+				goto cleanup;
+		}
+	} while (in_offset < InSize);
+
+cleanup:
 	free(Input_Buf);
-
-	free((void*)source.curblk);
-	xd3_close_stream(&stream);
-	xd3_free_stream(&stream);
-
+	free(Src_Buf);
+	if (stream_configured) {
+		xd3_close_stream(&stream);
+		xd3_free_stream(&stream);
+	}
 	return OutSize;
+}
 
-};
+int xdelta3_compress(const char* InFile, int InSize, const char* SrcFile, int SrcSize, char* OutFile, int encode) {
+	int fallback_cap = (InSize > 0 ? InSize * 2 : 0) + 4096;
+	return xdelta3_compress_bounded(InFile, InSize, SrcFile, SrcSize, OutFile, fallback_cap, encode);
+}
 #endif 

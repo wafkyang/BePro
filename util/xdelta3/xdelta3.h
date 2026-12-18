@@ -1371,6 +1371,15 @@ void xd3_blksize_add (xoff_t *blkno,
 
 #define SIZEOF_ARRAY(x) (sizeof(x) / sizeof(x[0]))
 
-#endif /* _XDELTA3_H_ */
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-int xdelta3_compress(char* InFile, int InSize, char* SrcFile, int SrcSize, char* OutFile, int encode);
+int xdelta3_compress(const char* InFile, int InSize, const char* SrcFile, int SrcSize, char* OutFile, int encode);
+int xdelta3_compress_bounded(const char* InFile, int InSize, const char* SrcFile, int SrcSize, char* OutFile, int OutCapacity, int encode);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _XDELTA3_H_ */

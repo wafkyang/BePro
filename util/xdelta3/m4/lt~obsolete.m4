@@ -1,1 +1,0 @@
-/home/compu/anaconda3/share/aclocal/lt~obsolete.m4

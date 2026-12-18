@@ -1,96 +1,113 @@
 #include "fastcdc.h"
 
-// USE_CHUNKING_METHOD
-#define USE_CHUNKING_METHOD 3
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define STREAM_BUFFER_SIZE (16 * 1024 * 1024)
+
+static double elapsed_seconds(const struct timespec* start, const struct timespec* end) {
+    return (double)(end->tv_sec - start->tv_sec) +
+           (double)(end->tv_nsec - start->tv_nsec) * 1e-9;
+}
 
 int main(int argc, char** argv) {
-    // random file path 
-    char* random_file_path = "/home/y50018108/datasets/scilab.zip";
-    printf("the file is %s\n", random_file_path);
+    if (argc < 2 || argc > 3) {
+        fprintf(stderr, "Usage: %s <input_file> [method: 1=origin, 2=rolling2B, 3=normalized, 4=normalized2B]\n",
+                argv[0]);
+        return 1;
+    }
 
-    // codes below are just for testing
-    FILE *random_file;
+    const char* file_path = argv[1];
+    int method = NORMALIZED_CDC;
+    if (argc == 3) {
+        method = atoi(argv[2]);
+    }
 
-    uint8_t SHA1_digest[20];
-    uLong weakHash;
-    size_t readStatus = 0;
+    FastCDCChunkFn chunking = fastcdc_get_chunker(method);
+    if (chunking == NULL) {
+        fprintf(stderr, "Error: Unsupported FastCDC method %d (expected 1..4)\n", method);
+        return 1;
+    }
 
-    int chunk_num = 0, end = CacheSize - 1;
-    unsigned char *fileCache = (char *)malloc(CacheSize);
-    memset(fileCache, 0, sizeof(CacheSize));
+    FILE* fp = fopen(file_path, "rb");
+    if (fp == NULL) {
+        perror("Failed to open input file");
+        return 1;
+    }
 
-    int offset = 0, chunkLength = 0, readFlag = 0;
+    unsigned char* buffer = (unsigned char*)malloc(STREAM_BUFFER_SIZE);
+    if (buffer == NULL) {
+        fprintf(stderr, "Error: Failed to allocate %d-byte stream buffer\n", STREAM_BUFFER_SIZE);
+        fclose(fp);
+        return 1;
+    }
+
     fastCDC_init();
 
-    random_file = fopen(random_file_path, "r+");
-    if (random_file == NULL) {
-        perror("Fail to open file");
-        exit(-1);
-    }
+    size_t valid_bytes = fread(buffer, 1, STREAM_BUFFER_SIZE, fp);
+    int eof_reached = feof(fp);
+    size_t offset = 0;
+    uint64_t chunk_num = 0;
+    uint64_t small_chunk_num = 0;
+    uint64_t total_bytes = 0;
+    double chunk_time_s = 0.0;
 
-    readStatus = fread(fileCache, 1, CacheSize, random_file);
-
-    switch (USE_CHUNKING_METHOD)
-    {
-        case ORIGIN_CDC:
-            chunking = cdc_origin_64;
-            break;
-
-        case ROLLING_2Bytes:
-            chunking = rolling_data_2byes_64;
-            break;
-        
-        case NORMALIZED_CDC:
-            chunking = normalized_chunking_64;
-            break;
-
-        case NORMALIZED_2Bytes:
-            chunking = normalized_chunking_2byes_64;
-            break;
-        
-        default:
-            printf(stderr, "No implement other chunking method");
-    }
-
-
-    for (;;) {
-        chunk_num += 1;
-
-        gettimeofday(&tmStart, NULL);
-
-        // original fastcdc
-        chunkLength = chunking(fileCache + offset, CacheSize - offset + 1); 
-
-        gettimeofday(&tmEnd, NULL);
-        totalTm += ((tmEnd.tv_sec - tmStart.tv_sec) * 1000000 +
-                    (tmEnd.tv_usec - tmStart.tv_usec));  //微秒
-
-        // if(chunkLength <= 1024 * 4) ++smalChkCnt;
-        offset += chunkLength;
-
-        if (CacheSize - offset < MaxSize) {
-            memcpy(fileCache, fileCache + offset + 1, CacheSize - offset);
-            readStatus = fread(fileCache + CacheSize - offset, 1, offset, random_file);
-            end = CacheSize - 1 - offset + readStatus;
-
-            if (readStatus < offset + 1) {
-                // all the files are read
-                readFlag = 1;
+    while (offset < valid_bytes) {
+        if (!eof_reached && (valid_bytes - offset) < FASTCDC_MAX_SIZE) {
+            size_t remaining = valid_bytes - offset;
+            if (remaining > 0 && offset > 0) {
+                memmove(buffer, buffer + offset, remaining);
             }
-
+            size_t nread = fread(buffer + remaining, 1, STREAM_BUFFER_SIZE - remaining, fp);
+            valid_bytes = remaining + nread;
             offset = 0;
+            if (nread == 0) {
+                eof_reached = 1;
+            }
         }
 
-        if (offset >= end && readFlag == 1) 
+        size_t avail = valid_bytes - offset;
+        if (avail == 0) {
             break;
+        }
+
+        int slice_len = (avail > FASTCDC_MAX_SIZE) ? FASTCDC_MAX_SIZE : (int)avail;
+
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        int chunk_len = chunking(buffer + offset, slice_len);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+
+        if (chunk_len <= 0) {
+            break;
+        }
+
+        chunk_time_s += elapsed_seconds(&t0, &t1);
+        offset += (size_t)chunk_len;
+        total_bytes += (uint64_t)chunk_len;
+        chunk_num++;
+        if (chunk_len <= 4096) {
+            small_chunk_num++;
+        }
+
+        if (offset == valid_bytes && !eof_reached) {
+            valid_bytes = fread(buffer, 1, STREAM_BUFFER_SIZE, fp);
+            offset = 0;
+            if (valid_bytes == 0) {
+                eof_reached = 1;
+            }
+        }
     }
 
-    printf("totalTime is %f s\n", totalTm / 1000000);
-    printf("chunknum is %d\n", chunk_num);
-    printf("small chunknum is %d\n", smalChkCnt);
+    printf("File: %s\n", file_path);
+    printf("Total bytes: %llu\n", (unsigned long long)total_bytes);
+    printf("Chunk count: %llu\n", (unsigned long long)chunk_num);
+    printf("Small chunks (<=4KB): %llu\n", (unsigned long long)small_chunk_num);
+    printf("Chunking time: %.6f s\n", chunk_time_s);
 
-    // clear the items
-    free(fileCache);
-    // fileCache = NULL;
+    free(buffer);
+    fclose(fp);
     return 0;
 }
