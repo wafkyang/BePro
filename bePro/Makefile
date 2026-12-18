@@ -1,47 +1,38 @@
+CC ?= cc
+CXX ?= c++
 
-CXX = g++
-CLANGCXX=clang++
-CXX_FLAG = -pthread -std=c++17 -mcx16 -Wno-invalid-offsetof -latomic -lcrypto -lz -I../
-#  -D_FILE_OFFSET_BITS=64
-OPT_FLAG = -O2
+OPT_FLAGS ?= -O2
+COMMON_DEFINES := -D_FILE_OFFSET_BITS=64
+CXXFLAGS := $(OPT_FLAGS) $(COMMON_DEFINES) -std=c++17 -pthread -Wall -Wextra -Wpedantic -I..
+CFLAGS_CORE := $(OPT_FLAGS) $(COMMON_DEFINES) -std=c11 -Wall -Wextra -I..
+CFLAGS_VENDOR := $(OPT_FLAGS) $(COMMON_DEFINES) -I..
+LDFLAGS := -pthread
 
-MLSH_SPLIT = ./bePro_split.cpp
-MLSHNOBF = ./beProNoBF.cpp
-MLSHNOILB = ./beProNoILB.cpp
-MLSHNOIM=./beProNoIM.cpp
+OBJ_DIR := .obj
+VENDOR_OBJS := $(OBJ_DIR)/lz4.o $(OBJ_DIR)/xdelta3.o $(OBJ_DIR)/fastcdc_core.o
 
-BEST_FIT = ./best-fit.cpp
+.PHONY: all main bepro bestfit clean
 
-tag = _test
+all: main
+main: bepro bestfit
 
-main:
-	$(CXX) $(MLSH_SPLIT) -o ./mlsh_split$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
-	$(CXX) $(MLSHNOBF) -o ./mlshNoBF$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
-	$(CXX) $(MLSHNOILB) -o ./mlshNoILB$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
-	$(CXX) $(MLSHNOIM) -o ./mlshNoIM$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
-	$(CXX) $(BEST_FIT) -o ./bestfit$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
+$(OBJ_DIR):
+	@mkdir -p $(OBJ_DIR)
 
-mlsh_split:
-	$(CXX) $(MLSH_SPLIT) -o ./mlsh_split$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
+$(OBJ_DIR)/lz4.o: ../util/lz4.c ../util/lz4.h | $(OBJ_DIR)
+	$(CC) $(CFLAGS_VENDOR) -c $< -o $@
 
-mlshNoBF:
-	$(CXX) $(MLSHNOBF) -o ./mlshNoBF$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
+$(OBJ_DIR)/xdelta3.o: ../util/xdelta3/xdelta3.c ../util/xdelta3/xdelta3.h | $(OBJ_DIR)
+	$(CC) $(CFLAGS_VENDOR) -c $< -o $@
 
-mlshNoILB:
-	$(CXX) $(MLSHNOILB) -o ./mlshNoILB$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
+$(OBJ_DIR)/fastcdc_core.o: ../fastcdc-c/fastcdc_core.c ../fastcdc-c/fastcdc.h | $(OBJ_DIR)
+	$(CC) $(CFLAGS_CORE) -c $< -o $@
 
-mlshNoIM:
-	$(CXX) $(MLSHNOIM) -o ./mlshNoIM$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
+bepro: main.cpp bepro_index.h pipeline.h ../util/tools.h ../util/gear_ranbd.h $(VENDOR_OBJS)
+	$(CXX) $(CXXFLAGS) $< $(VENDOR_OBJS) -o $@ $(LDFLAGS)
 
-bestfit:
-	$(CXX) $(BEST_FIT) -o ./bestfit$(tag) $(CXX_FLAG) $(OPT_FLAG) $(MALLOC_FLAG)
-
+bestfit: best_fit.cpp best_fit.h pipeline.h ../util/tools.h $(VENDOR_OBJS)
+	$(CXX) $(CXXFLAGS) $< $(VENDOR_OBJS) -o $@ $(LDFLAGS)
 
 clean:
-	rm -rf mlsh_split$(tag)
-	rm -rf mlshNoBF$(tag)
-	rm -rf mlshNoILB$(tag)
-	rm -rf mlshNoIM$(tag)
-	rm -rf bestfit$(tag)
-
-	
+	rm -rf $(OBJ_DIR) bepro bestfit
