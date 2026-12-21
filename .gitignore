@@ -36,3 +36,8 @@ fastcdc-c/fastcdc64
 .vcpkg/
 .conan/
 config.ini
+
+# Archived journal benchmark evidence
+!docs/measurements/*.csv
+!docs/measurements/before-refresh/*.csv
+!docs/measurements/fixed-0.30/*.csv

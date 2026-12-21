@@ -1,0 +1,55 @@
+macOS arm64, Darwin 27.0.0, Apple clang version 17.0.0 (clang-1700.3.19.1), -O2
+branch=journal-tc-v2 base=b9fcfdcbe1be3a57088941159b4dc38229147560 (working tree)
+PROFILE=micro REPS=3 ORACLE_STRIDE=10 WINDOW=100 VERIFY=0
+Source and executable checksums (POSIX cksum)
+2893575348 8343 Makefile
+3333102468 8728 bePro/baselines.h
+2394730339 12424 bePro/bepro_index.h
+2028323117 13820 bePro/bepro_journal.h
+2297464076 6472 bePro/best_fit.h
+3340068272 10652 bePro/journal_control.h
+1955445229 10575 bePro/journal_metrics.h
+1818888136 16700 bePro/journal_pipeline.h
+2969788623 1347 bePro/journal_types.h
+2544202611 19806 bePro/pipeline.h
+418158349 19927 bePro/best_fit.cpp
+3167920048 8411 bePro/journal_main.cpp
+2241177186 4812 bePro/main.cpp
+1697832670 10398 fastcdc-c/fastcdc_core.c
+2439695540 1403 fastcdc-c/fastcdc.h
+2612302078 102406 util/lz4.c
+2553801808 40466 util/lz4.h
+2714561917 241991 util/xxhash.h
+227459034 3686 util/gear_ranbd.h
+2582570463 14472 util/xdelta3/xdelta3-blkcache.h
+2382753276 4222 util/xdelta3/xdelta3-cfgs.h
+2700733082 31542 util/xdelta3/xdelta3-decode.h
+1588748153 47373 util/xdelta3/xdelta3-djw.h
+1910174977 22454 util/xdelta3/xdelta3-fgk.h
+209589901 4843 util/xdelta3/xdelta3-hash.h
+840930233 5237 util/xdelta3/xdelta3-internal.h
+2278698445 8858 util/xdelta3/xdelta3-list.h
+2012741038 4250 util/xdelta3/xdelta3-lzma.h
+1896260608 103742 util/xdelta3/xdelta3-main.h
+3383536636 13737 util/xdelta3/xdelta3-merge.h
+4064322181 7109 util/xdelta3/xdelta3-second.h
+1839001929 77079 util/xdelta3/xdelta3-test.h
+924421973 163642 util/xdelta3/xdelta3.c
+4175253213 47371 util/xdelta3/xdelta3.h
+3188132937 5480 scripts/audit_selected.cpp
+2864058257 5298 scripts/bench_suite.sh
+428653263 2325 scripts/compare_refresh.awk
+644423916 1130 scripts/journal_algorithms.sh
+1849007555 6286 scripts/journal_workloads.cpp
+414030641 468 scripts/run_journal_microbench.sh
+2209728096 1669 scripts/run_matrix.sh
+3911497998 1390 scripts/run_tc_experiments.sh
+1506512589 3355 scripts/summarize_tc.awk
+706555117 875 scripts/to_latex.awk
+4068094386 8955 scripts/validate_runs.awk
+811613272 219104 build/bepro_journal
+Inputs (also used in independent VERIFY=1 REPS=1 run)
+1606688563 12582912 A.bin
+2652935797 12582912 B.bin
+315499922 12582912 C.bin
+3915804141 12582912 D.bin

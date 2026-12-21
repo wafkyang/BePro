@@ -554,6 +554,8 @@ xd3_decode_secondary_sections (xd3_stream *secondary_stream)
       return ret;
     }
 #undef DECODE_SECONDARY_SECTION
+#else
+  (void) secondary_stream;
 #endif
   return 0;
 }
@@ -614,9 +616,11 @@ xd3_decode_sections (xd3_stream *stream)
     case DEC_DATA:
       if ((ret = xd3_decode_section (stream, & stream->data_sect,
 				     DEC_INST, copy))) { return ret; }
+      XD3_FALLTHROUGH;
     case DEC_INST:
       if ((ret = xd3_decode_section (stream, & stream->inst_sect,
 				     DEC_ADDR, copy))) { return ret; }
+      XD3_FALLTHROUGH;
     case DEC_ADDR:
       if ((ret = xd3_decode_section (stream, & stream->addr_sect,
 				     DEC_EMIT, copy))) { return ret; }
@@ -779,6 +783,7 @@ xd3_decode_input (xd3_stream *stream)
 
 	stream->dec_state = DEC_HDRIND;
       }
+      XD3_FALLTHROUGH;
     case DEC_HDRIND:
       {
 	if ((ret = xd3_decode_byte (stream, & stream->dec_hdr_ind)))
@@ -794,6 +799,7 @@ xd3_decode_input (xd3_stream *stream)
 
 	stream->dec_state = DEC_SECONDID;
       }
+      XD3_FALLTHROUGH;
 
     case DEC_SECONDID:
       /* Secondary compressor ID: only if VCD_SECONDARY is set */
@@ -814,6 +820,7 @@ xd3_decode_input (xd3_stream *stream)
 	      return XD3_INVALID_INPUT;
 	    }
 	}
+      XD3_FALLTHROUGH;
 
     case DEC_TABLEN:
       /* Length of code table data: only if VCD_CODETABLE is set */
@@ -828,14 +835,17 @@ xd3_decode_input (xd3_stream *stream)
 	}
 	stream->dec_codetblsz -= 2;
       }
+      XD3_FALLTHROUGH;
     case DEC_NEAR:
       /* Near modes: only if VCD_CODETABLE is set */
       BYTE_CASE((stream->dec_hdr_ind & VCD_CODETABLE) != 0,
 		stream->acache.s_near, DEC_SAME);
+      XD3_FALLTHROUGH;
     case DEC_SAME:
       /* Same modes: only if VCD_CODETABLE is set */
       BYTE_CASE((stream->dec_hdr_ind & VCD_CODETABLE) != 0,
 		stream->acache.s_same, DEC_TABDAT);
+      XD3_FALLTHROUGH;
     case DEC_TABDAT:
       /* Compressed code table data */
 
@@ -874,11 +884,13 @@ xd3_decode_input (xd3_stream *stream)
       if ((ret = xd3_alloc_cache (stream))) { return ret; }
 
       stream->dec_state = DEC_APPLEN;
+      XD3_FALLTHROUGH;
 
     case DEC_APPLEN:
       /* Length of application data */
       SIZE_CASE((stream->dec_hdr_ind & VCD_APPHEADER) != 0,
 		stream->dec_appheadsz, DEC_APPDAT);
+      XD3_FALLTHROUGH;
 
     case DEC_APPDAT:
       /* Application data */
@@ -907,6 +919,7 @@ xd3_decode_input (xd3_stream *stream)
       /* xoff_t -> usize_t is safe because this is the first block. */
       stream->dec_hdrsize = (usize_t) stream->total_in;
       stream->dec_state = DEC_WININD;
+      XD3_FALLTHROUGH;
 
     case DEC_WININD:
       {
@@ -939,6 +952,7 @@ xd3_decode_input (xd3_stream *stream)
 	IF_DEBUG2 (DP(RINT "--------- TARGET WINDOW %" Q "u -----------\n",
 		      stream->current_window));
       }
+      XD3_FALLTHROUGH;
 
     case DEC_CPYLEN:
       /* Copy window length: only if VCD_SOURCE or VCD_TARGET is set */
@@ -950,6 +964,7 @@ xd3_decode_input (xd3_stream *stream)
        * window, as we are just about to output the first byte of
        * target window. */
       stream->dec_position = stream->dec_cpylen;
+      XD3_FALLTHROUGH;
 
     case DEC_CPYOFF:
       /* Copy window offset: only if VCD_SOURCE or VCD_TARGET is set */
@@ -972,10 +987,12 @@ xd3_decode_input (xd3_stream *stream)
 	  stream->msg = "VCD_TARGET window out of bounds";
 	  return XD3_INVALID_INPUT;
 	}
+      XD3_FALLTHROUGH;
 
     case DEC_ENCLEN:
       /* Length of the delta encoding */
       SIZE_CASE(1, stream->dec_enclen, DEC_TGTLEN);
+      XD3_FALLTHROUGH;
     case DEC_TGTLEN:
       /* Length of target window */
       SIZE_CASE(1, stream->dec_tgtlen, DEC_DELIND);
@@ -997,6 +1014,7 @@ xd3_decode_input (xd3_stream *stream)
 	}
 
       stream->dec_maxpos = stream->dec_cpylen + stream->dec_tgtlen;
+      XD3_FALLTHROUGH;
 
     case DEC_DELIND:
       /* Delta indicator */
@@ -1016,12 +1034,16 @@ xd3_decode_input (xd3_stream *stream)
 	}
 
       /* Section lengths */
+      XD3_FALLTHROUGH;
     case DEC_DATALEN:
       SIZE_CASE(1, stream->data_sect.size, DEC_INSTLEN);
+      XD3_FALLTHROUGH;
     case DEC_INSTLEN:
       SIZE_CASE(1, stream->inst_sect.size, DEC_ADDRLEN);
+      XD3_FALLTHROUGH;
     case DEC_ADDRLEN:
       SIZE_CASE(1, stream->addr_sect.size, DEC_CKSUM);
+      XD3_FALLTHROUGH;
 
     case DEC_CKSUM:
       /* Window checksum. */
@@ -1073,6 +1095,7 @@ xd3_decode_input (xd3_stream *stream)
     case DEC_ADDR:
       /* Next read the three sections. */
      if ((ret = xd3_decode_sections (stream))) { return ret; }
+      XD3_FALLTHROUGH;
 
     case DEC_EMIT:
 

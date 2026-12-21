@@ -19,12 +19,14 @@
 #ifndef __XDELTA3_LIST__
 #define __XDELTA3_LIST__
 
+#include <stddef.h>
+
 #define XD3_MAKELIST(LTYPE,ETYPE,LNAME)                                 \
                                                                         \
 static inline ETYPE*                                                    \
 LTYPE ## _entry (LTYPE* l)                                              \
 {                                                                       \
-  return (ETYPE*) ((char*) l - (ptrdiff_t) &((ETYPE*) 0)->LNAME);       \
+  return (ETYPE*) ((char*) l - offsetof(ETYPE, LNAME));                 \
 }                                                                       \
                                                                         \
 static inline void                                                      \
@@ -111,6 +113,7 @@ LTYPE ## _next (ETYPE *f)                                               \
   return LTYPE ## _entry (f->LNAME.next);                               \
 }                                                                       \
                                                                         \
+IF_DEBUG(                                                               \
 static inline usize_t                                                   \
 LTYPE ## _length (LTYPE *l)                                             \
 {                                                                       \
@@ -123,7 +126,7 @@ LTYPE ## _length (LTYPE *l)                                             \
     }                                                                   \
                                                                         \
   return c;                                                             \
-}                                                                       \
+})                                                                      \
                                                                         \
 typedef int unused_ ## LTYPE
 

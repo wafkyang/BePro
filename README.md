@@ -2,6 +2,25 @@
 
 Official source code for **Achieving Better Benefits via Flexible Feature Matching in Post-Deduplication Delta Compression** (IPDPS 2025).
 
+## BePro-J journal branch
+
+Run `make -j4` to build the original programs, `build/bepro_journal` and `build/bench_suite`.
+See the [journal design, measurements and replication guide](docs/JOURNAL_DESIGN_AND_BENCHMARK.md)
+for the single-pass pipeline, all eight schemes, algorithm source and metric definitions.
+BePro-J defaults to one-hop restoration and amortized anchor refresh with
+`--refresh-beta 1.25`. Use `--refresh-mode fixed --refresh-margin 0.30` or
+`--no-refresh` for the paired controls. The microbenchmark and TC runners
+produce `comparison.csv` with per-stream median byte savings against the disabled policy.
+
+```bash
+build/bepro_journal INPUT --scheme bepro-j --verify-restore --exact-lz4-compare
+REPS=3 build/bench_suite INPUT build/comparison
+scripts/run_journal_microbench.sh
+scripts/run_tc_experiments.sh INPUT_DIR NEW_OUTPUT_DIR
+```
+
+The remaining sections describe the original IPDPS programs.
+
 ## Overview
 
 BePro improves post-deduplication delta compression by combining:

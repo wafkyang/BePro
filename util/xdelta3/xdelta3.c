@@ -359,6 +359,12 @@ typedef unsigned int xd3_rtype;
 
 #include "xdelta3-list.h"
 
+#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 7)
+#define XD3_FALLTHROUGH __attribute__((fallthrough))
+#else
+#define XD3_FALLTHROUGH ((void)0)
+#endif
+
 XD3_MAKELIST(xd3_rlist, xd3_rinst, link);
 
 /***********************************************************************/
@@ -2102,12 +2108,14 @@ xd3_decode_address (xd3_stream *stream, usize_t here,
 static void*
 __xd3_alloc_func (void* opaque, size_t items, usize_t size)
 {
+  (void) opaque;
   return malloc (items * (size_t) size);
 }
 
 static void
 __xd3_free_func (void* opaque, void* address)
 {
+  (void) opaque;
   free (address);
 }
 
@@ -3261,6 +3269,7 @@ xd3_iopt_get_slot (xd3_stream *stream, xd3_rinst** iptr)
 static void
 xd3_iopt_erase (xd3_stream *stream, usize_t pos, usize_t size)
 {
+  (void) size; /* Used by debug assertions. */
   while (! xd3_rlist_empty (& stream->iopt_used))
     {
       xd3_rinst *r = xd3_rlist_back (& stream->iopt_used);
@@ -3340,6 +3349,8 @@ xd3_emit_double (xd3_stream *stream, xd3_rinst *first,
                  xd3_rinst *second, usize_t code)
 {
   int ret;
+  (void) first;
+  (void) second;
 
   /* All double instructions use fixed sizes, so all we need to do is
    * output the instruction code, no sizes. */
@@ -3825,6 +3836,7 @@ xd3_encode_input (xd3_stream *stream)
       if ((ret = xd3_encode_init_full (stream))) { return ret; }
 
       stream->enc_state = ENC_INPUT;
+      XD3_FALLTHROUGH;
 
     case ENC_INPUT:
 
@@ -3899,6 +3911,7 @@ xd3_encode_input (xd3_stream *stream)
 		  stream->match_fwd = 0;
 		}
 	      XD3_ASSERT (stream->match_fwd == 0);
+	      XD3_FALLTHROUGH;
 
 	    case MATCH_FORWARD:
 	    case MATCH_BACKWARD:
@@ -3917,6 +3930,7 @@ xd3_encode_input (xd3_stream *stream)
 		   */
 		  stream->input_position += stream->match_fwd;
 		}
+	      XD3_FALLTHROUGH;
 
 	    case MATCH_SEARCHING:
 	      /* Continue string matching.  (It's possible that the
@@ -3935,6 +3949,7 @@ xd3_encode_input (xd3_stream *stream)
 	}
 
       stream->enc_state = ENC_INSTR;
+      XD3_FALLTHROUGH;
 
     case ENC_INSTR:
       /* Note: Jump here to encode VCDIFF deltas w/o using this
@@ -3949,6 +3964,7 @@ xd3_encode_input (xd3_stream *stream)
 	}
 
       stream->enc_state = ENC_FLUSH;
+      XD3_FALLTHROUGH;
 
     case ENC_FLUSH:
       /* Note: main_recode_func() bypasses string-matching by setting
@@ -3985,6 +4001,7 @@ xd3_encode_input (xd3_stream *stream)
 	  /* This is the only place xd3_encode returns XD3_OUTPUT */
 	  return XD3_OUTPUT;
 	}
+      XD3_FALLTHROUGH;
 
     case ENC_POSTOUT:
 
@@ -4048,6 +4065,7 @@ xd3_process_stream (int            is_encode,
 {
   usize_t ipos = 0;
   usize_t n = MIN(stream->winsize, input_size);
+  (void) is_encode;
 
   (*output_size) = 0;
 
@@ -4164,7 +4182,7 @@ xd3_process_memory (int            is_encode,
 
   if ((ret = xd3_process_stream (is_encode,
 				 & stream,
-				 func, 1,
+				 func, close_stream,
 				 input, input_size,
 				 output,
 				 output_size,
@@ -4564,29 +4582,12 @@ static inline int
 xd3_forward_match(const uint8_t *s1c, const uint8_t *s2c, int n)
 {
   int i = 0;
-#if UNALIGNED_OK
-  int nint = n / sizeof(int);
-
-  if (nint >> 3)
+  /* Match whole spans without assuming alignment or int effective type.
+   * Locate the first mismatching byte in the remaining partial span. */
+  while (n - i >= 32 && memcmp(s1c + i, s2c + i, 32) == 0)
     {
-      int j = 0;
-      const int *s1 = (const int*)s1c;
-      const int *s2 = (const int*)s2c;
-      int nint_8 = nint - 8;
-
-      while (i <= nint_8 &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++] &&
-	     s1[i++] == s2[j++]) { }
-
-      i = (i - 1) * sizeof(int);
+      i += 32;
     }
-#endif
 
   while (i < n && s1c[i] == s2c[i])
     {
@@ -4821,6 +4822,7 @@ xd3_scksum_insert (xd3_stream *stream,
 		   usize_t scksum,
 		   usize_t pos)
 {
+  (void) scksum;
   /* If we are maintaining previous duplicates. */
   if (stream->small_prev)
     {
@@ -4879,6 +4881,7 @@ xd3_smatch (xd3_stream *stream,
   const uint8_t *inp;
   const uint8_t *ref;
 
+  (void) scksum;
   SMALL_HASH_DEBUG1 (stream, stream->next_in + stream->input_position);
 
   XD3_ASSERT (stream->min_match + stream->input_position <= stream->avail_in);

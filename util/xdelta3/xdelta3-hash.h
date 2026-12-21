@@ -65,11 +65,9 @@ xd3_large_cksum_update (uint32_t cksum,
 /* TODO: revisit this topic */
 #endif
 
-#if UNALIGNED_OK
-#define UNALIGNED_READ32(dest,src) (*(dest)) = (*(uint32_t*)(src))
-#else
-#define UNALIGNED_READ32(dest,src) memcpy((dest), (src), 4);
-#endif
+/* A byte-aligned source need not be a uint32_t object. Compilers lower
+ * this fixed-size copy to a single load where the target allows it. */
+#define UNALIGNED_READ32(dest,src) memcpy((dest), (src), sizeof(uint32_t))
 
 /* TODO: small cksum is hard-coded for 4 bytes (i.e., "look" is unused) */
 static inline uint32_t
@@ -77,6 +75,7 @@ xd3_scksum (uint32_t *state,
             const uint8_t *base,
             const usize_t look)
 {
+  (void) look;
   UNALIGNED_READ32(state, base);
   return (*state) * hash_multiplier;
 }
@@ -85,6 +84,7 @@ xd3_small_cksum_update (uint32_t *state,
 			const uint8_t *base,
 			usize_t look)
 {
+  (void) look;
   UNALIGNED_READ32(state, base+1);
   return (*state) * hash_multiplier;
 }
@@ -159,6 +159,7 @@ xd3_size_hashtable (xd3_stream    *stream,
 		    xd3_hash_cfg  *cfg)
 {
   int bits = xd3_size_log2 (slots);
+  (void) stream;
 
   /* TODO: there's a 32-bit assumption here */
   cfg->size  = (1 << bits);
