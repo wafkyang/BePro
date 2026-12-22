@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <unistd.h>
@@ -31,8 +32,9 @@ struct Record {
 // pread never moves the FastCDC cursor. No chunk-offset prepass or raw cache.
 class Pipeline {
     const Config c;
-    const bool is_j, dedup_only, oracle;
+    const bool is_j, dedup_only, oracle, adaptive;
     FeatureExtractor extractor;
+    std::vector<uint8_t> valid_bins;
     JournalIndex index;
     BaselineIndex baseline;
     Admission gf;
@@ -131,9 +133,9 @@ class Pipeline {
         s.ns[Verify] += since(start);
     }
 
-    void encode(const char* p, size_t n, const Match& m, const Features& f, Signal& x, Record& r) {
-        const bool accepted = m.id != no_id &&
-            (is_j ? gf.admit(m.k) : c.scheme != "ipdps-bepro" || m.k >= c.lower);
+    std::optional<size_t> encode(const char* p, size_t n, const Match& m,
+                                 const Features& f, Signal& x, Record& r) {
+        const bool accepted = m.id != no_id && (is_j ? gf.admit(m.k) : baseline.admit(m));
         if (!accepted && m.id != no_id) ++s.rejected;
         const bool sampled = oracle && records.size() % c.sample_stride == 0;
         size_t d = inf, first = inf, top = inf;
@@ -211,6 +213,8 @@ class Pipeline {
             if (paired) gf.observe(m.k, ratio(potential, n));
             else gf.unpaired(m.k);
         }
+        if (winner == no_id) return std::nullopt;
+        return d - c.metadata;
     }
 
     //%1 \State $\hat r\gets1$, $j\gets0$, \Call{InitRefresh}{} \Comment{BePro-J}
@@ -280,17 +284,19 @@ class Pipeline {
         Signal x;
         if (!dedup_only) {
             start = Clock::now();
-            f = extractor.extract(data, n);
+            f = extractor.extract(data, n, &valid_bins);
+            if (!is_j) baseline.prepare(f, valid_bins);
             s.ns[Feature] += since(start);
             start = Clock::now();
-            m = is_j ? index.search(f, budget.value(), c.prune) : baseline.search(f, oracle && records.size() % c.sample_stride == 0);
+            m = is_j ? index.search(f, budget.value(), c.prune) :
+                       baseline.searchPrepared(oracle && records.size() % c.sample_stride == 0);
             x.search = since(start);
             s.ns[Search] += x.search;
             latency.push_back(x.search);
             s.checks += m.checks;
             s.pruned += m.pruned;
         }
-        encode(p, n, m, f, x, r);
+        const auto payload = encode(p, n, m, f, x, r);
         if (is_j) {
             if (m.rank >= budget.value() / 2) x.deep = x.gain;
             budget.observe(x);
@@ -299,10 +305,16 @@ class Pipeline {
         if (!dedup_only) {
             start = Clock::now();
             if (is_j) index.insert(records.size(), f, r.depth, m.k, ratio(x.gain, n));
-            else baseline.insert(records.size(), f, r.depth, m.k, ratio(x.gain, n));
+            else baseline.insertPrepared(records.size(), r.depth, m);
             s.ns[Insert] += since(start);
             s.index = is_j ? index.stats() : baseline.stats();
             s.peak_index = std::max(s.peak_index, s.index.estimated);
+        }
+        // The prototype evaluated insertion against the pre-feedback threshold.
+        // Delay publication until the stored representation fixes the depth.
+        if (adaptive) {
+            baseline.ada().feedback(m, n, payload, r.ref != no_id);
+            s.snapshot(baseline.ada());
         }
         r.inserted_depth0 = !r.depth && s.index.inserted > inserted;
         s.depth0_inserts += r.inserted_depth0;
@@ -326,11 +338,13 @@ class Pipeline {
 public:
     explicit Pipeline(const Config& cfg)
         : c(cfg), is_j(c.scheme == "bepro-j"), dedup_only(c.scheme == "dedup-lz4"),
-          oracle(c.scheme == "gear-bestfit"), extractor(c), index(c), baseline(c), gf(c),
+          oracle(c.scheme == "gear-bestfit"), adaptive(c.scheme == "ada-bepro"),
+          extractor(c), index(c), baseline(c), gf(c),
           budget(c), refresh_ctrl(c), base(max_len), trial(2 * max_len + 4096), delta(trial.size()),
           compressed(LZ4_compressBound(int(max_len))), restored(max_len) {
         if (!c.window || c.window > UINT32_MAX || !c.cal_period || !(c.lz4_alpha > 0 && c.lz4_alpha <= 1))
             throw std::invalid_argument("invalid window, calibration period or EWMA weight");
+        if (adaptive) s.snapshot(baseline.ada());
     }
 
     const std::vector<Record>& catalog() const { return records; }
@@ -367,6 +381,10 @@ public:
             pos += size_t(len);
         }
         s.final_budget = is_j ? budget.value() : 0;
+        if (!is_j) {
+            s.baseline_buckets = baseline.bucketCount();
+            s.baseline_longest = baseline.longestBucket();
+        }
         s.snapshot(refresh_ctrl);
         trace.emit(c, s, gf, s.final_budget);
         trace.close();

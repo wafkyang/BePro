@@ -1,4 +1,4 @@
-# LC_ALL=C awk -v reps=3 -v verify=0 -f scripts/validate_runs.awk summary.csv
+# LC_ALL=C awk -v profile=micro -v reps=3 -v verify=0 -f scripts/validate_runs.awk summary.csv
 # Validate the comma-free fields emitted by bench_suite before aggregation.
 function fail(message) {
     print "validate_runs.awk: line " NR ": " message > "/dev/stderr"
@@ -16,6 +16,33 @@ function count(key,     x) {
     x = number(key)
     if ($(col[key]) !~ /^[0-9]+$/) fail("invalid count " key)
     return x
+}
+function check_baseline(    method,bins,direction,observed) {
+    method = $4
+    bins = count("argus_bins")
+    direction = $(col["odess_direction"])
+    if (method == "argus" && bins != (v == "argus-6" ? 6 : 12))
+        fail("incorrect Argus bin count")
+    if (method == "argus" && count("baseline_longest") > count("cap"))
+        fail("Argus ring exceeds bucket capacity")
+    if (method ~ /^odess-/) {
+        if (direction != (v ~ /-min$/ ? "min" : "max")) fail("incorrect Odess direction")
+    } else if (direction != "na") fail("unexpected Odess direction")
+    if (method == "ada-bepro") {
+        observed = count("ada_observations")
+        if (observed != count("delta_attempts") || number("ada_global") < 0 ||
+            number("ada_global") > 1 || number("ada_benefit") < 0 || number("ada_insertion") < 0)
+            fail("invalid adaptive baseline observations")
+    }
+    if (method != "dedup-lz4" && count("inserted") + count("skipped") != unique)
+        fail("incomplete insertion accounting")
+    if (number("p50_us") < 0 || number("p50_us") > number("p95_us") ||
+        number("p95_us") > number("p99_us")) fail("invalid search latency percentiles")
+    if (method == "gear-bestfit" && (profile == "micro" || profile == "tc")) {
+        if ($3 != 1 || !exact || count("top_k") != 5) fail("invalid oracle run")
+        if (stride && count("samples") != int((unique + stride - 1) / stride))
+            fail("incorrect oracle sampling stride")
+    }
 }
 function absval(x) { return x < 0 ? -x : x }
 # report() prints 12 significant digits, allowing small rounding errors.
@@ -94,7 +121,13 @@ function check_refresh(    attempts,paired,hits,cal,period,rate,refresh,cost,mar
 BEGIN {
     FS = ","
     if (reps != "" && reps !~ /^[1-9][0-9]*$/) fail("invalid reps")
-    ncore = split("dedup-lz4 ntrans-first ntrans-best odess-first odess-best ipdps-bepro bepro-j", core, " ")
+    if (profile != "" && profile !~ /^(standard|micro|tc)$/) fail("unknown benchmark profile")
+    nlabels = split(labels, expected_label, " ")
+    # The first seven methods are also present in the earlier archives.
+    ncore = split("dedup-lz4 ntrans-first ntrans-best odess-first odess-best ipdps-bepro bepro-j " \
+                  "finesse-first finesse-best palantir-first palantir-best argus ada-bepro", core, " ")
+    for (i = 1; i <= ncore; ++i) main[core[i]] = i
+    nexternal = split("argus_bins odess_direction ada_benefit ada_insertion ada_global ada_observations baseline_buckets baseline_longest", external, " ")
     nshared = split("total_bytes unique_bytes chunks unique dedup_lz4_bytes", shared, " ")
     nstages = split("feature search insert dedup base_read delta self chunk_io verify other", stage, " ")
     nnew = split("anchor_refreshes refresh_cost_bytes fast_hits calibrations lz4_ratio cal_period refresh_margin paired_attempts", added, " ")
@@ -112,6 +145,9 @@ NR == 1 {
     for (i = 1; i <= nnew; ++i) if (added[i] in col) has_refresh = 1
     for (i = 1; i <= npolicy; ++i) if (policy[i] in col) ++has_policy
     if (has_policy && (!has_refresh || has_policy != npolicy)) fail("incomplete refresh telemetry")
+    for (i = 1; i <= nexternal; ++i) if (external[i] in col) ++has_external
+    if ((has_external || profile != "") && (has_external != nexternal || !has_policy))
+        fail("incomplete external baseline telemetry")
     next
 }
 {
@@ -121,8 +157,16 @@ NR == 1 {
     v = $2
     if (seen[d,v,$3]++) fail("duplicate repetition")
     if (reps && $3 > reps) fail("unexpected repetition")
-    for (i = 1; i <= ncore; ++i)
-        if (v == core[i] && $4 != v) fail("wrong scheme for " v)
+    if (!($4 in main) && $4 != "gear-bestfit") fail("unknown scheme " $4)
+    if (($4 in main) && main[$4] > 7 && !has_external) fail("missing external telemetry")
+    method = v
+    sub(/-(exact|min)$/, "", method)
+    if (v == "ipdps-12" || v == "ipdps-unbounded") method = "ipdps-bepro"
+    if (v == "argus-6") method = "argus"
+    if (v == "ada-12") method = "ada-bepro"
+    if (!(method in main) && method != "gear-bestfit") method = "bepro-j"
+    if ($4 != method) fail("wrong scheme for " v)
+    if (v != "gear-bestfit") ++runs[d,$3]
     for (i = 1; i <= nshared; ++i) {
         key = shared[i]
         x = count(key)
@@ -148,6 +192,8 @@ NR == 1 {
     if (checked > chunks || (verify && checked != chunks)) fail("incomplete restore verification")
     unpaired = count("unpaired")
     exact = count("exact_lz4")
+    if (v ~ /-exact$/ && !exact) fail("missing exact comparison for " v)
+    if (has_external) check_baseline()
     if (exact > 1 || (exact && unpaired) || unpaired > delta ||
         count("lz4_calls") + unpaired != unique) fail("inconsistent LZ4 comparisons")
     gain = count("observed_gain_bytes")
@@ -178,9 +224,26 @@ END {
     if (failed) exit 1
     if (NR < 2) fail("no measurements")
     if (reps) {
-        for (d in datasets)
-            for (i = 1; i <= ncore; ++i)
+        for (i = 1; i <= nlabels; ++i)
+            if (!(expected_label[i] in datasets)) fail("missing stream " expected_label[i])
+        for (d in datasets) {
+            for (i = 1; i <= (has_external ? ncore : 7); ++i)
                 for (rep = 1; rep <= reps; ++rep)
                     if (!seen[d,core[i],rep]) fail("missing " d "/" core[i] "/" rep)
+            if (profile == "") continue
+            if (profile != "standard" && !seen[d,"gear-bestfit",1]) fail("missing oracle for " d)
+            expected_runs = profile == "tc" ? 86 : (profile == "micro" ? 32 : ncore)
+            for (rep = 1; rep <= reps; ++rep) {
+                if (runs[d,rep] != expected_runs) fail("wrong number of variants for " d "/" rep)
+                if (profile != "tc") continue
+                for (i = 1; i <= ncore; ++i) {
+                    if (core[i] == "dedup-lz4" || core[i] == "bepro-j") continue
+                    if (!seen[d,core[i] "-exact",rep]) fail("missing exact " core[i])
+                }
+                if (!seen[d,"argus-6",rep] || !seen[d,"ada-12",rep] ||
+                    !seen[d,"odess-first-min",rep] || !seen[d,"odess-best-min",rep])
+                    fail("missing external control")
+            }
+        }
     }
 }

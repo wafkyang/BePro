@@ -126,6 +126,18 @@ void testXdelta3RoundTrip() {
     assert(dec_len == static_cast<int>(target.size()));
     assert(std::string(decoded.data(), static_cast<size_t>(dec_len)) == target);
 
+    // A source-only COPY needs no ADD/RUN bytes. Its empty data section
+    // must have a valid zero-length range at the decoder boundary.
+    const int copied = xdelta3_compress_bounded(
+        src.data(), static_cast<int>(src.size()), src.data(), static_cast<int>(src.size()),
+        delta.data(), static_cast<int>(delta.size()), 1);
+    assert(copied > 0);
+    const int restored = xdelta3_compress_bounded(
+        delta.data(), copied, src.data(), static_cast<int>(src.size()),
+        decoded.data(), static_cast<int>(decoded.size()), 0);
+    assert(restored == static_cast<int>(src.size()));
+    assert(std::string(decoded.data(), static_cast<size_t>(restored)) == src);
+
     // Bounded overflow protection check
     std::vector<char> tiny(4);
     const int overflow_ret = xdelta3_compress_bounded(

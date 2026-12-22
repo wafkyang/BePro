@@ -6,7 +6,8 @@ bin="$dir/bepro_journal"
 input="$dir/journal_fixture.bin"
 summary="$dir/cli_summary.csv"
 base=0
-for scheme in dedup-lz4 ntrans-first ntrans-best odess-first odess-best ipdps-bepro bepro-j gear-bestfit; do
+for scheme in dedup-lz4 finesse-first finesse-best ntrans-first ntrans-best odess-first odess-best \
+              palantir-first palantir-best argus ipdps-bepro ada-bepro bepro-j gear-bestfit; do
     "$bin" --scheme "$scheme" "$input" --verify-restore --baseline-bytes "$base" \
         --trace-csv "$dir/$scheme.cli.trace.csv" --sample-stride 10 --csv > "$dir/cli_row.csv"
     if [[ $scheme == dedup-lz4 ]]; then
@@ -16,6 +17,32 @@ for scheme in dedup-lz4 ntrans-first ntrans-best odess-first odess-best ipdps-be
     awk -v s="$scheme" 'NR==2 {print "test," s ",1," $0}' "$dir/cli_row.csv" >> "$summary"
 done
 awk -v reps=1 -v verify=1 -f scripts/validate_runs.awk "$summary"
+awk -F, 'NR>1 && ($2!=$4 || seen[$2]++) { exit 1 } END { if (NR!=15) exit 1 }' "$summary"
+for config in 'argus --argus-bins 19 --bucket-cap 2' 'odess-best --odess-direction min' \
+              'finesse-first --features 15 --sf-count 5 --sf-width 3' \
+              'palantir-best --max-chain-depth 0' 'ada-bepro --lower-threshold 0'; do
+    read -r -a args <<< "$config"
+    "$bin" "$input" --scheme "${args[@]}" --verify-restore --csv > "$dir/cli_variant.csv"
+    awk -F, '
+        NR==1 {for (i=1;i<=NF;++i) col[$i]=i}
+        NR==2 {
+            if (!$(col["chunks"]) || $(col["verified"])!=$(col["chunks"])) exit 1
+            if ($1=="argus" && ($(col["argus_bins"])!=19 || $(col["cap"])!=2)) exit 1
+            if ($1=="odess-best" && $(col["odess_direction"])!="min") exit 1
+        }
+        END {if (NR!=2) exit 1}
+    ' "$dir/cli_variant.csv"
+done
+for config in 'palantir-first --features 11' 'palantir-best --features 13' \
+              'finesse-best --features 11' 'finesse-first --sf-count 0' \
+              'argus --argus-bins 0' 'argus --argus-bins 1025' 'odess-first --odess-direction bad'; do
+    read -r -a args <<< "$config"
+    if "$bin" "$input" --scheme "${args[@]}" > /dev/null 2>"$dir/cli_error.txt"; then
+        echo "unexpected CLI success for $config" >&2
+        exit 1
+    fi
+    grep -q '^bepro_journal: ' "$dir/cli_error.txt"
+done
 # Compare all off spellings with the explicit fixed-margin policy.
 for mode in disabled zero off enabled legacy; do
     case "$mode" in
@@ -98,4 +125,4 @@ for pair in '--scheme unknown' '--feature-extractor bad' '--window 0' '--budget 
     fi
     grep -q '^bepro_journal: ' "$dir/cli_error.txt"
 done
-echo "Journal CLI passed (8 verified schemes, CSV identities, invalid arguments)."
+echo "Journal CLI passed (14 verified schemes, CSV identities, invalid arguments)."

@@ -9,6 +9,7 @@
 #include <iostream>
 #include <sstream>
 #include <sys/resource.h>
+#include "bePro/journal_ada.h"
 #include "bePro/journal_control.h"
 
 namespace journal {
@@ -28,6 +29,14 @@ struct Stats {
     uint64_t fast_hits = 0, calibrations = 0, paired_attempts = 0;
     uint64_t anchor_refreshes = 0, refresh_cost = 0, anchor_reuses = 0, refresh_blocked = 0;
     uint64_t mature_refreshes = 0, refresh_probes = 0, depth0_inserts = 0;
+    uint64_t baseline_buckets = 0, baseline_longest = 0, ada_observations = 0;
+    double ada_benefit = 0, ada_insertion = 0, ada_global = 0;
+    void snapshot(const AdaControl& ada) {
+        ada_benefit = ada.benefit();
+        ada_insertion = ada.insertion();
+        ada_global = ada.global();
+        ada_observations = ada.observations();
+    }
     const char* refresh_mode = "off";
     double theta_adapt = 1, r_stream = 0, r_realized = 0, r_eff = 0, r_fresh = 0.15;
     void snapshot(const RefreshController& ctrl) {
@@ -137,6 +146,11 @@ inline void report(std::ostream& out, const Config& c, const Stats& s,
         field(label + "_us", time / 1000.0);
         field(label + "_pct", 100 * ratio(time, s.total_ns));
     }
+    field("argus_bins", c.scheme == "argus" ? c.argus_bins : 0);
+    field("odess_direction", c.scheme == "odess-first" || c.scheme == "odess-best" ? c.odess_direction : "na");
+    field("baseline_buckets", s.baseline_buckets); field("baseline_longest", s.baseline_longest);
+    field("ada_benefit", s.ada_benefit); field("ada_insertion", s.ada_insertion);
+    field("ada_global", s.ada_global); field("ada_observations", s.ada_observations);
     if (csv) out << keys.str() << "exact_lz4\n" << values.str() << c.exact << '\n';
     else out << "exact_lz4=" << c.exact << '\n';
 }
@@ -157,7 +171,8 @@ public:
                  "logical_bytes,estimated_bytes,evictions,cap,lz4_ratio,fast_hits,calibrations,"
                  "paired_attempts,anchor_refreshes,refresh_cost_bytes,anchor_reuses,"
                  "theta_adapt,r_stream,r_realized,r_eff,r_fresh,mature_refreshes,"
-                 "refresh_probes,depth0_inserts,window_delta";
+                 "refresh_probes,depth0_inserts,window_delta,"
+                 "ada_benefit,ada_insertion,ada_global,ada_observations";
         for (size_t k = 1; k <= c.features; ++k)
             file_ << ",mu" << k << ",p" << k << ",n" << k << ",hits" << k << ",probes" << k;
         file_ << '\n' << std::setprecision(10);
@@ -179,7 +194,8 @@ public:
               << s.theta_adapt << ',' << s.r_stream << ',' << s.r_realized << ','
               << s.r_eff << ',' << s.r_fresh << ',' << s.mature_refreshes << ','
               << s.refresh_probes - probes_ << ',' << s.depth0_inserts - roots_ << ','
-              << s.delta - delta_;
+              << s.delta - delta_ << ',' << s.ada_benefit << ',' << s.ada_insertion
+              << ',' << s.ada_global << ',' << s.ada_observations;
         for (size_t k = 1; k <= c.features; ++k) {
             const Band& b = gf.band(k);
             file_ << ',' << b.mu << ',' << b.p << ',' << b.n << ',' << b.hits << ',' << b.probes;

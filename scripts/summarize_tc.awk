@@ -7,7 +7,8 @@ BEGIN {
     optional = split("peak_index_MiB FSO_pct p50_us p95_us delta_attempts lz4_calls evicted top_k_recall_pct oracle_regret_pct top_k_regret_bytes " \
                      "anchor_refreshes refresh_cost_bytes fast_hits calibrations lz4_ratio cal_period refresh_margin paired_attempts " \
                      "anchor_reuses refresh_blocked lz4_alpha refresh_beta theta_adapt r_stream r_realized r_eff r_fresh " \
-                     "mature_refreshes refresh_probes depth0_inserts", extra, " ")
+                     "mature_refreshes refresh_probes depth0_inserts argus_bins ada_benefit " \
+                     "ada_insertion ada_global ada_observations baseline_buckets baseline_longest", extra, " ")
 }
 function fail(reason) {
     print "summarize_tc.awk: line " NR ": " reason > "/dev/stderr"
@@ -25,6 +26,7 @@ NR == 1 {
     metrics = required
     for (i = 1; i <= optional; ++i)
         if (extra[i] in column) names[++metrics] = extra[i]
+    if ("argus_bins" in column && "checks" in column) names[++metrics] = "checks"
     next
 }
 {
@@ -39,6 +41,11 @@ NR == 1 {
         scheme[g] = $4
     }
     if (scheme[g] != $4) fail("inconsistent scheme for variant")
+    if ("odess_direction" in column) {
+        direction = $(column["odess_direction"])
+        if ((g in directions) && directions[g] != direction) fail("inconsistent Odess direction")
+        directions[g] = direction
+    }
     if ("refresh_mode" in column) {
         mode = $(column["refresh_mode"])
         if (mode !~ /^(amortized|fixed|off)$/ || ((g in policy) && policy[g] != mode))
@@ -65,6 +72,7 @@ END {
     for (i = 1; i <= metrics; ++i)
         printf ",%s_median,%s_min,%s_max", names[i], names[i], names[i]
     if ("refresh_mode" in column) printf ",refresh_mode"
+    if ("odess_direction" in column) printf ",odess_direction"
     print ""
     for (f = 1; f <= ng; ++f) {
         g = groups[f]
@@ -79,6 +87,7 @@ END {
             printf ",%.12g,%.12g,%.12g", median, v[g,i,1], v[g,i,n]
         }
         if ("refresh_mode" in column) printf ",%s", policy[g]
+        if ("odess_direction" in column) printf ",%s", directions[g]
         print ""
     }
 }

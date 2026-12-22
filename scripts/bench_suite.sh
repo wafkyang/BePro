@@ -9,11 +9,14 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 input=$1 out=$2 dataset=${3:-data}
 reps=${REPS:-3} profile=${PROFILE:-standard} stride=${ORACLE_STRIDE:-10}
-[[ -f $input && -r $input && -s $input && $dataset =~ ^[a-zA-Z0-9_-]+$ ]] || {
+[[ -f $input && -r $input && -s $input && $dataset =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || {
     echo "expected readable nonempty file and simple dataset label" >&2
     exit 2
 }
-[[ $reps =~ ^[1-9][0-9]*$ && $stride =~ ^[1-9][0-9]*$ ]] || exit 2
+[[ $reps =~ ^[1-9][0-9]*$ && $stride =~ ^[1-9][0-9]*$ && ${VERIFY:-0} =~ ^[01]$ ]] || {
+    echo "REPS and ORACLE_STRIDE must be positive integers, VERIFY must be 0 or 1" >&2
+    exit 2
+}
 case "$profile" in standard|micro|tc) ;; *) echo "unknown PROFILE" >&2; exit 2 ;; esac
 mkdir -p "$out"
 mkdir "$out/runs"  # refuse accidental reuse of an experiment
@@ -42,14 +45,18 @@ run_case() {
     first=0
 }
 first=1
+schemes=(finesse-first finesse-best ntrans-first ntrans-best odess-first odess-best
+         palantir-first palantir-best argus ipdps-bepro ada-bepro bepro-j)
 for ((rep=1;rep<=reps;rep++)); do
     echo "$dataset  $rep/$reps  $profile" >&2
     base=0
     run_case dedup-lz4 dedup-lz4
     # Alternate traversal to reduce systematic run-order bias.
-    schemes=(ntrans-first ntrans-best odess-first odess-best ipdps-bepro bepro-j)
-    if ((rep%2==0)); then schemes=(bepro-j ipdps-bepro odess-best odess-first ntrans-best ntrans-first); fi
-    for scheme in "${schemes[@]}"; do run_case "$scheme" "$scheme"; done
+    for ((i=0;i<${#schemes[@]};i++)); do
+        pos=$i
+        if ((rep%2==0)); then pos=$((${#schemes[@]}-1-i)); fi
+        run_case "${schemes[pos]}" "${schemes[pos]}"
+    done
     [[ $profile != standard ]] || continue
     run_case fixed-refresh bepro-j --refresh-mode fixed --refresh-margin 0.30
     run_case no-refresh bepro-j --refresh-mode off
@@ -72,6 +79,11 @@ for ((rep=1;rep<=reps;rep++)); do
     run_case rabin bepro-j --feature-extractor rabin
     if ((rep==1)); then run_case gear-bestfit gear-bestfit --exact-lz4-compare --sample-stride "$stride" --top-k 5; fi
     [[ $profile == tc ]] || continue
+    run_case argus-6 argus --argus-bins 6
+    run_case ada-12 ada-bepro --features 12
+    for method in odess-first odess-best; do
+        run_case "$method-min" "$method" --odess-direction min
+    done
     # Keep the fixed-margin and amortized policy sweeps separate.
     for margin in 0.10 0.20 0.40 0.50 1.00; do
         run_case "refresh-$margin" bepro-j --refresh-mode fixed --refresh-margin "$margin"
@@ -82,7 +94,8 @@ for ((rep=1;rep<=reps;rep++)); do
     for period in 1 4 8 32 64; do
         run_case "cal-$period" bepro-j --cal-period "$period"
     done
-    for method in ntrans-first ntrans-best odess-first odess-best ipdps-bepro; do
+    for method in "${schemes[@]}"; do
+        [[ $method != bepro-j ]] || continue  # Already included as "exact".
         run_case "$method-exact" "$method" --exact-lz4-compare
     done
     for b in 128 256 1024 2048 4096 8192; do
@@ -100,5 +113,7 @@ for ((rep=1;rep<=reps;rep++)); do
     run_case no-budget-exact bepro-j --no-budget-ctrl --exact-lz4-compare
     run_case fallback-75 bepro-j --lz4-fallback-ratio 0.75
 done
-awk -v reps="$reps" -v verify="${VERIFY:-0}" -f "$root/scripts/validate_runs.awk" "$out/summary.csv"
+awk -v profile="$profile" -v reps="$reps" -v verify="${VERIFY:-0}" -v stride="$stride" \
+    -f "$root/scripts/validate_runs.awk" "$out/summary.csv"
 awk -f "$root/scripts/summarize_tc.awk" "$out/summary.csv" > "$out/medians.csv"
+awk -f "$root/scripts/to_latex.awk" "$out/medians.csv" > "$out/tc_main.tex"

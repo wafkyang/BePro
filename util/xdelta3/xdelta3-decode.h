@@ -194,6 +194,13 @@ xd3_decode_section (xd3_stream *stream,
   XD3_ASSERT (section->pos == section->size);
 
   stream->dec_state = nstate;
+  if (section->size == 0)
+    {
+      /* A COPY-only window can have an empty data section. Give both
+       * cursors a valid origin even when no buffer was allocated. */
+      static const uint8_t empty_section = 0;
+      section->buf = &empty_section;
+    }
   section->buf_max  = section->buf + section->size;
   section->pos      = 0;
   return 0;
@@ -368,7 +375,7 @@ xd3_decode_output_halfinst (xd3_stream *stream, xd3_hinst *inst)
     case XD3_ADD:
       {
 	/* Require at least TAKE data bytes. */
-	if (stream->data_sect.buf + take > stream->data_sect.buf_max)
+	if (take > (usize_t) (stream->data_sect.buf_max - stream->data_sect.buf))
 	  {
 	    stream->msg = "data underflow";
 	    return XD3_INVALID_INPUT;

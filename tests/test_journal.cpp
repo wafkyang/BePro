@@ -139,6 +139,42 @@ Stats check(Config c, const fs::path& path) {
     return s;
 }
 
+void test_ada_feedback(const fs::path& dir) {
+    Config c;
+    c.scheme = "ada-bepro";
+    c.features = 5;
+    c.exact = true;
+    c.lower = 0;
+    const auto path = dir / "journal_ada.bin";
+    std::mt19937 gen(701);
+    std::string chunk(FASTCDC_MAX_SIZE, 'Z');
+    for (size_t i = 0; i < 6000; ++i) chunk[i] = static_cast<char>(gen());
+    { std::ofstream file(path, std::ios::binary); file << chunk; }
+    // Even a zero threshold cannot turn a missing candidate into a read
+    // from block zero or a bogus feedback observation.
+    const auto miss = check(c, path);
+    assert(miss.unique == 1 && miss.index.inserted == 1 && !miss.attempts && !miss.ns[ReadBase]);
+    assert(!miss.ns[Delta] && miss.self_calls == 1 && !miss.ada_observations && !miss.ada_global);
+
+    // These two fixed-size chunks share exactly two of their five features.
+    for (size_t i = 0; i < 4000; ++i) chunk[i] = static_cast<char>(gen());
+    { std::ofstream file(path, std::ios::binary | std::ios::app); file << chunk; }
+    c.lower = 5;
+    const auto rejected = check(c, path);
+    assert(rejected.unique == 2 && rejected.rejected == 1 && rejected.self_calls == 2);
+    assert(!rejected.attempts && !rejected.ns[ReadBase] && !rejected.ns[Delta]);
+    assert(rejected.ada_benefit == 3.5 && rejected.ada_insertion == 4);
+    assert(!rejected.ada_observations && !rejected.ada_global);
+
+    c.lower = 2;
+    const auto selected = check(c, path);
+    assert(selected.attempts == 1 && selected.delta == 1 && selected.ada_observations == 1);
+    assert(selected.ada_global > 0 && selected.ada_global < 1);
+    c.metadata = 0;
+    const auto payload = check(c, path);
+    assert(selected.stored == payload.stored + 8 && selected.ada_global == payload.ada_global);
+}
+
 // All edits precede the CDC minimum. The constant tail has no cut point,
 // giving one record per version, including the final record.
 void test_fast_path_and_refresh(const fs::path& dir) {
@@ -419,10 +455,11 @@ void test_runs(const fs::path& dir) {
     c.exact = true;
     c.window = 11;
     uint64_t base = 0;
-    for (auto name : {"dedup-lz4", "ntrans-first", "ntrans-best", "odess-first", "odess-best",
-                      "ipdps-bepro", "gear-bestfit", "bepro-j"}) {
+    for (auto name : {"dedup-lz4", "finesse-first", "finesse-best", "ntrans-first", "ntrans-best",
+                      "odess-first", "odess-best", "palantir-first", "palantir-best", "argus",
+                      "ipdps-bepro", "ada-bepro", "gear-bestfit", "bepro-j"}) {
         c.scheme = name;
-        c.features = c.scheme == "ipdps-bepro" ? 5 : 12;
+        c.features = (c.scheme == "ipdps-bepro" || c.scheme == "ada-bepro") ? 5 : 12;
         c.trace_csv = (dir / (c.scheme + "_trace.csv")).string();
         auto s = check(c, path);
         assert(s.blocks > s.unique && s.unique_bytes < s.bytes && s.lz4 && s.raw);
@@ -492,9 +529,10 @@ int main(int argc, char** argv) {
     test_journal_baselines();
     test_control();
     test_runs(argv[1]);
+    test_ada_feedback(argv[1]);
     test_fast_path_and_refresh(argv[1]);
     test_amortized_control();
     test_amortized_stream(argv[1]);
     test_probe_recovery(argv[1]);
-    std::cout << "Journal tests passed (8 schemes, 19200 differential searches, restore, depth, calibration, fixed and amortized refresh, control, telemetry).\n";
+    std::cout << "Journal tests passed (14 schemes, 19200 differential searches, restore, depth, calibration, fixed and amortized refresh, control, telemetry).\n";
 }

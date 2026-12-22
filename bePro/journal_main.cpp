@@ -8,7 +8,8 @@
 namespace {
 void usage() {
     std::cout << R"(Usage: bepro_journal INPUT [options]
-  --scheme bepro-j|dedup-lz4|ntrans-first|ntrans-best|odess-first|odess-best|ipdps-bepro|gear-bestfit
+  --scheme dedup-lz4|finesse-first|finesse-best|ntrans-first|ntrans-best|odess-first|odess-best
+           palantir-first|palantir-best|argus|ipdps-bepro|ada-bepro|bepro-j|gear-bestfit
   --verify-restore  --exact-lz4-compare  --lz4-fallback-ratio 0.5  --metadata-bytes 8
   --cal-period 16  --lz4-alpha 0.1
   --refresh-mode amortized|fixed|off  --no-refresh (alias for off)
@@ -18,8 +19,9 @@ void usage() {
   --window 100  --warm 8  --probe-period 32  --alpha 0.2  --tau-gain 0.02
   --rho-low 0.1  --rho-high 0.3  --eta-expand 0.05
   --no-rare-first  --no-prune  --no-adaptive-gf  --no-budget-ctrl  --no-im
-  --sf-count 3  --sf-width 4  --rabin-window 32
-  --lower-threshold 2  --insert-threshold 4  --monitor 1024 (IPDPS defaults to 5 features)
+  --sf-count 3  --sf-width 4  --rabin-window 32  --odess-direction max|min
+  --argus-bins 12 (independent of --features, --bucket-cap limits each Argus bucket)
+  --lower-threshold 2  --insert-threshold 4  --monitor 1024 (IPDPS and Ada default to 5 features)
   --sample-stride 1  --top-k 5 (gear-bestfit)
   --trace-csv PATH  --csv  --baseline-bytes N (independent dedup-lz4 result for fast mode)
 )";
@@ -48,6 +50,7 @@ int main(int argc, char** argv) {
         Config c;
         bool csv = false, explicit_n = false, min_set = false, max_set = false, explicit_extractor = false;
         bool mode_set = false, margin_set = false;
+        bool bins_set = false, direction_set = false, sf_set = false, width_set = false;
         uint64_t base = 0;
         std::string input;
         for (int i = 1; i < argc; ++i) {
@@ -91,8 +94,10 @@ int main(int argc, char** argv) {
             else if (flag == "--lower-threshold") c.lower = integer(arg());
             else if (flag == "--insert-threshold") c.insert_threshold = integer(arg());
             else if (flag == "--monitor") c.monitor = integer(arg());
-            else if (flag == "--sf-count") c.sf_count = integer(arg());
-            else if (flag == "--sf-width") c.sf_width = integer(arg());
+            else if (flag == "--sf-count") { c.sf_count = integer(arg()); sf_set = true; }
+            else if (flag == "--sf-width") { c.sf_width = integer(arg()); width_set = true; }
+            else if (flag == "--argus-bins") { c.argus_bins = integer(arg()); bins_set = true; }
+            else if (flag == "--odess-direction") { c.odess_direction = arg(); direction_set = true; }
             else if (flag == "--rabin-window") c.window_size = integer(arg());
             else if (flag == "--sample-stride") c.sample_stride = integer(arg());
             else if (flag == "--top-k") c.top_k = integer(arg());
@@ -113,14 +118,22 @@ int main(int argc, char** argv) {
         if (input.empty()) { usage(); return 2; }
         // Old commands with a margin but no mode retain the fixed policy.
         if (margin_set && !mode_set) c.refresh_mode = "fixed";
-        if (!usesSuperFeatures(c) && c.scheme != "ipdps-bepro" && c.scheme != "bepro-j" &&
+        if (!usesSuperFeatures(c) && !isPalantir(c) && c.scheme != "argus" &&
+            c.scheme != "ada-bepro" && c.scheme != "ipdps-bepro" && c.scheme != "bepro-j" &&
             c.scheme != "dedup-lz4" && c.scheme != "gear-bestfit")
             throw std::invalid_argument("unknown scheme " + c.scheme);
-        if (c.scheme == "ipdps-bepro" && !explicit_n) c.features = 5;
+        if (bins_set && c.scheme != "argus") throw std::invalid_argument("--argus-bins is for Argus only");
+        if (direction_set && !isOdess(c)) throw std::invalid_argument("--odess-direction is for Odess only");
+        if ((sf_set || width_set) && !usesSuperFeatures(c))
+            throw std::invalid_argument("configurable SF dimensions require Finesse, N-Trans or Odess");
+        if ((c.scheme == "ipdps-bepro" || c.scheme == "ada-bepro") && !explicit_n) c.features = 5;
         if (usesSuperFeatures(c)) {
-            if (explicit_n && c.features != featureCount(c))
+            if (!c.sf_count || !c.sf_width || c.sf_count > SIZE_MAX / c.sf_width)
+                throw std::invalid_argument("invalid super-feature dimensions");
+            if (explicit_n && !width_set && !(c.features % c.sf_count)) c.sf_width = c.features / c.sf_count;
+            if (explicit_n && c.features != c.sf_count * c.sf_width)
                 throw std::invalid_argument("features must equal sf-count times sf-width");
-            c.features = featureCount(c);
+            c.features = c.sf_count * c.sf_width;
         }
         if (explicit_extractor && c.scheme != "bepro-j")
             throw std::invalid_argument("feature-extractor is for bepro-j only");

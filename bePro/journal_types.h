@@ -12,6 +12,8 @@ using Features = std::vector<uint32_t>;
 struct Config {
     std::string scheme = "bepro-j", extractor = "gear", trace_csv;
     std::string refresh_mode = "amortized";
+    std::string odess_direction = "max";
+    size_t argus_bins = 12;
     size_t features = 12, window_size = 32, max_chain_depth = 1;
     size_t lower = 2, insert_threshold = 4, monitor = 1024, sf_count = 3, sf_width = 4;
     size_t bucket_cap = 4096, memory_budget_mb = 0;
@@ -29,6 +31,7 @@ struct Config {
 struct Match {
     Id id = no_id;
     size_t k = 0, rank = 0, checks = 0, pruned = 0;
+    size_t tier = 0;
 };
 struct IndexStats {
     uint64_t inserted = 0, skipped = 0, evicted = 0, logical = 0, estimated = 0;

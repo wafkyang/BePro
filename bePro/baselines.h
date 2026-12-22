@@ -2,228 +2,283 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
-#include <random>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
-#include "bePro/journal_types.h"
-#include "util/gear_ranbd.h"
+#include "bePro/journal_ada.h"
+#include "bePro/journal_features.h"
 #include "util/xxhash.h"
 
 namespace journal {
 
-inline bool usesSuperFeatures(const Config& cfg) {
-    return cfg.scheme == "ntrans-first" || cfg.scheme == "ntrans-best" ||
-           cfg.scheme == "odess-first" || cfg.scheme == "odess-best";
-}
+// Reuse both the entries and the open-addressed directory. Clearing touches
+// only votes in this query, even after a single very large bucket.
+class BaselineVotes {
+    struct Vote {
+        Id id;
+        size_t count, rank, slot;
+    };
+    std::vector<Vote> votes_;
+    std::vector<size_t> slots_;  // zero or index + 1
 
-inline size_t featureCount(const Config& cfg) {
-    if (!usesSuperFeatures(cfg)) return cfg.features;
-    if (!cfg.sf_count || !cfg.sf_width || cfg.sf_count > SIZE_MAX / cfg.sf_width)
-        throw std::invalid_argument("invalid super-feature dimensions");
-    return cfg.sf_count * cfg.sf_width;
-}
-
-// The raw vector is shared by all retrieval policies. Only the SF baselines
-// group it, so changing a retrieval policy never changes the affine family.
-class FeatureExtractor {
+    size_t locate(Id id) const {
+        const size_t mask = slots_.size() - 1;
+        // Similar versions can be spaced a power of two IDs apart.
+        const uint64_t mixed = id * UINT64_C(0x9e3779b97f4a7c15);
+        size_t i = static_cast<size_t>(mixed ^ (mixed >> 32)) & mask;
+        while (slots_[i] && votes_[slots_[i] - 1].id != id) i = (i + 1) & mask;
+        return i;
+    }
+    void grow() {
+        slots_.assign(slots_.empty() ? 16 : slots_.size() * 2, 0);
+        for (size_t i = 0; i < votes_.size(); ++i) {
+            Vote& v = votes_[i];
+            v.slot = locate(v.id);
+            slots_[v.slot] = i + 1;
+        }
+    }
 public:
-    explicit FeatureExtractor(const Config& cfg)
-        : rabin_(cfg.scheme == "ntrans-first" || cfg.scheme == "ntrans-best" ||
-                 (cfg.scheme == "bepro-j" && cfg.extractor == "rabin")),
-          legacy_(cfg.scheme == "ipdps-bepro"), window_(cfg.window_size),
-          multiplier_(featureCount(cfg)), offset_(multiplier_.size()) {
-        if (window_ == 0 || multiplier_.empty())
-            throw std::invalid_argument("zero window or feature count");
-        std::mt19937 gen(922);
-        for (size_t i = 0; i < multiplier_.size(); ++i) {
-            multiplier_[i] = gen() | 1U;
-            offset_[i] = gen();
+    void clear() {
+        for (const auto& v : votes_) slots_[v.slot] = 0;
+        votes_.clear();
+    }
+    void credit(Id id, Match& best) {
+        if (votes_.size() * 2 >= slots_.size()) grow();
+        const size_t slot = locate(id);
+        if (!slots_[slot]) {
+            votes_.push_back({id, 0, best.checks, slot});
+            slots_[slot] = votes_.size();
         }
-        if (rabin_) {
-            for (size_t i = 1; i < window_; ++i) power_ = (power_ * base) % modulus;
+        Vote& v = votes_[slots_[slot] - 1];
+        ++best.checks;
+        ++v.count;
+        if (v.count > best.k || (v.count == best.k && id > best.id)) {
+            best.id = id;
+            best.k = v.count;
+            best.rank = v.rank;
         }
     }
-
-    Features extract(const unsigned char* data, size_t len) const {
-        if (!data || !len) return {};
-        Features result(multiplier_.size(), rabin_ ? 0U : UINT32_MAX);
-        if (rabin_) {
-            const size_t width = std::min(window_, len);
-            uint64_t fp = 0;
-            for (size_t i = 0; i < width; ++i) fp = (fp * base + data[i]) % modulus;
-            for (size_t end = width;; ++end) {
-                update<true>(result, static_cast<uint32_t>(fp));
-                if (end == len) break;
-                const auto out = (data[end - width] * power_) % modulus;
-                fp = ((fp + modulus - out) * base + data[end]) % modulus;
-            }
-        } else {
-            uint32_t hash = 0;
-            bool sampled = false;
-            for (size_t i = 0; i < len; ++i) {
-                hash = (hash >> 1) + G[data[i]];
-                if ((hash & 0x2ac6U) == 0U) {
-                    sampled = true;
-                    update<false>(result, hash);
-                }
-            }
-            // Preserve the conference implementation's sentinel only in its
-            // own baseline. Else a sample-free block has no searchable keys.
-            if (!sampled && !legacy_) return {};
-        }
-        return result;
+    void rank(std::vector<Id>& ids) const {
+        ids.reserve(votes_.size());
+        for (const auto& v : votes_) ids.push_back(v.id);
+        const auto count = [this](Id id) { return votes_[slots_[locate(id)] - 1].count; };
+        std::sort(ids.begin(), ids.end(), [&](Id a, Id b) {
+            const size_t x = count(a), y = count(b);
+            return x == y ? a > b : x > y;
+        });
     }
-
-private:
-    template<bool maximum>
-    void update(Features& values, uint32_t fp) const {
-        for (size_t i = 0; i < values.size(); ++i) {
-            const uint32_t h = multiplier_[i] * fp + offset_[i];  // mod 2^32
-            if constexpr (maximum) values[i] = std::max(values[i], h);
-            else values[i] = std::min(values[i], h);
-        }
-    }
-
-    static constexpr uint64_t base = 37, modulus = 1000000007;
-    bool rabin_, legacy_;
-    size_t window_;
-    uint64_t power_ = 1;
-    Features multiplier_, offset_;
 };
 
 class BaselineIndex {
-    using Bucket = std::vector<Id>;
-    using Table = std::unordered_map<uint64_t, Bucket>;
-    struct Score {
-        size_t count = 0;
-        size_t rank = 0;
+    struct Bucket {
+        std::vector<Id> ids;
+        size_t oldest = 0;
+        Id newest(size_t rank) const {
+            const size_t end = oldest > rank ? oldest : oldest + ids.size();
+            return ids[end - rank - 1];
+        }
     };
+    using Table = std::unordered_map<uint64_t, Bucket>;
+    using FirstTable = std::unordered_map<uint64_t, Id>;
 
-public:
-    explicit BaselineIndex(const Config& cfg)
-        : sf_(usesSuperFeatures(cfg)), first_(cfg.scheme == "ntrans-first" ||
-                                             cfg.scheme == "odess-first"),
-          legacy_(cfg.scheme == "ipdps-bepro"), oracle_(cfg.scheme == "gear-bestfit"),
-          width_(sf_ ? cfg.sf_width : 1), count_(featureCount(cfg)),
-          max_depth_(cfg.max_chain_depth), threshold_(cfg.insert_threshold),
-          monitor_(cfg.monitor), tables_(cfg.scheme == "dedup-lz4" ? 0 : count_ / width_),
-          limits_(legacy_ ? tables_.size() : 0, 1) {}
+    const bool first_, finesse_, odess_, palantir_, argus_, ipdps_, adaptive_, oracle_, sf_;
+    const size_t count_, max_depth_, threshold_, lower_, monitor_, cap_, table_count_;
+    AdaControl ada_;
+    std::vector<Table> tables_;
+    std::vector<FirstTable> newest_;
+    std::vector<size_t> limits_;
+    BaselineVotes votes_;
+    std::vector<Id> ranked_;
+    std::vector<uint64_t> keys_, group_;
+    std::vector<uint8_t> valid_;
+    Features sorted_;
+    IndexStats stats_;
+    size_t buckets_ = 0, longest_ = 0;
+    uint64_t capacity_bytes_ = 0;
 
-    Match search(const Features& f, bool rank_all = true) {
+    // The original programs serialize uint32_t features as uint64_t words.
+    void columns(const Features& f, size_t offset, size_t columns, bool contiguous = false) {
+        const size_t width = count_ / columns;
+        group_.resize(width);
+        for (size_t i = 0; i < columns; ++i) {
+            for (size_t j = 0; j < width; ++j)
+                group_[j] = f[contiguous ? i * width + j : j * columns + i];
+            keys_[offset + i] = XXH64(group_.data(), width * sizeof(uint64_t), 0);
+        }
+    }
+
+    void discardPrefix(Bucket& b, size_t keep) {
+        const size_t dropped = b.ids.size() - keep;
+        b.ids.erase(b.ids.begin(), b.ids.begin() + static_cast<std::ptrdiff_t>(dropped));
+        stats_.evicted += dropped;
+        stats_.logical -= dropped * sizeof(Id);
+    }
+    size_t scanSize(Bucket& b, size_t table) {
+        const size_t n = b.ids.size();
+        if (!ipdps_ && !adaptive_) return n;
+        size_t& limit = limits_[table];
+        // Ada trims to the old search length only on strict overflow.
+        // IPDPS triggers on equality too and trims to its halved limit.
+        if (n < limit || (adaptive_ && n == limit)) return n;
+        const size_t take = limit++;
+        if (take > monitor_) {
+            limit = adaptive_ ? limit / 2 : std::max<size_t>(1, take / 2);
+            discardPrefix(b, adaptive_ ? take : limit);
+        }
+        return std::min(take, b.ids.size());
+    }
+
+    Match searchTier(size_t begin, size_t end, size_t tier, bool rank_all) {
         Match best;
-        ranked_.clear();
-        scores_.clear();
-        if (f.empty() || tables_.empty()) return best;
-        validate(f);
-        for (size_t i = 0; i < tables_.size(); ++i) {
-            auto it = tables_[i].find(key(f, i));
-            if (it == tables_[i].end()) continue;
-            Bucket& b = it->second;
-            if (first_) return {b.back(), 1, 0, 1, 0};
-            const size_t limit = legacy_ ? ilb(b, i) : b.size();
+        votes_.clear();
+        for (size_t i = begin; i < end; ++i) {
+            if (argus_ && !valid_[i]) continue;
+            if (first_) {
+                const auto hit = newest_[i].find(keys_[i]);
+                if (hit != newest_[i].end()) return {hit->second, 1, 0, 1, 0, tier};
+                continue;
+            }
+            const auto hit = tables_[i].find(keys_[i]);
+            if (hit == tables_[i].end()) continue;
+            Bucket& b = hit->second;
+            const size_t limit = scanSize(b, i);
+            best.tier = tier;
             for (size_t j = 0; j < limit; ++j) {
-                const Id id = b[b.size() - 1 - j];
-                auto& score = scores_[id];
-                if (!score.count) score.rank = best.checks;
-                ++best.checks;
-                ++score.count;
-                if (score.count > best.k || (score.count == best.k && id > best.id)) {
-                    best.id = id;
-                    best.k = score.count;
-                    best.rank = score.rank;
-                }
-                // Full matches are encountered newest first in the final
-                // table. A diagnostic needs the rest of the ranking too.
-                if (!(oracle_ && rank_all) && best.k == tables_.size()) return best;
+                votes_.credit(b.newest(j), best);
+                // Argus accounts for every retained entry, including ties.
+                if (!argus_ && !(oracle_ && rank_all) && best.k == end - begin) return best;
             }
         }
-        if (oracle_ && rank_all) {
-            ranked_.reserve(scores_.size());
-            for (const auto& entry : scores_) ranked_.push_back(entry.first);
-            std::sort(ranked_.begin(), ranked_.end(), [this](Id a, Id b) {
-                const auto x = scores_.at(a).count, y = scores_.at(b).count;
-                return x == y ? a > b : x > y;
-            });
-        }
+        if (oracle_ && rank_all) votes_.rank(ranked_);
         return best;
     }
 
-    const std::vector<Id>& ranked() const { return ranked_; }
+public:
+    explicit BaselineIndex(const Config& c)
+        : first_(c.scheme == "ntrans-first" || c.scheme == "odess-first" ||
+                 c.scheme == "finesse-first" || c.scheme == "palantir-first"),
+          finesse_(isFinesse(c)), odess_(isOdess(c)), palantir_(isPalantir(c)),
+          argus_(c.scheme == "argus"), ipdps_(c.scheme == "ipdps-bepro"),
+          adaptive_(c.scheme == "ada-bepro"), oracle_(c.scheme == "gear-bestfit"),
+          sf_(usesSuperFeatures(c)), count_(featureCount(c)), max_depth_(c.max_chain_depth),
+          threshold_(c.insert_threshold), lower_(c.lower), monitor_(c.monitor), cap_(c.bucket_cap),
+          table_count_(c.scheme == "dedup-lz4" || c.scheme == "bepro-j" ? 0 :
+                       palantir_ ? 13 : sf_ ? c.sf_count : count_),
+          ada_(c), tables_(first_ ? 0 : table_count_), newest_(first_ ? table_count_ : 0),
+          limits_(ipdps_ || adaptive_ ? table_count_ : 0, 1) {
+        if (!cap_ || !monitor_) throw std::invalid_argument("invalid bucket cap or monitor");
+        stats_.cap = first_ ? 1 : argus_ ? cap_ : 0;
+    }
 
-    void insert(Id id, const Features& f, size_t depth, size_t k, double /*gain*/) {
-        if (tables_.empty() || f.empty() || (max_depth_ && depth >= max_depth_) ||
-            (legacy_ && k > threshold_)) {
+    // Compute and cache the complete key set once in the feature stage. The
+    // same keys are used after encoding even if the candidate was rejected.
+    void prepare(const Features& f, const std::vector<uint8_t>& valid = {}) {
+        keys_.clear();
+        if (f.empty() || !table_count_) return;
+        if (f.size() != count_) throw std::invalid_argument("feature count mismatch");
+        if (argus_) {
+            if (valid.size() != count_) throw std::invalid_argument("invalid Argus mask");
+            if (std::none_of(valid.begin(), valid.end(), [](uint8_t x) { return x != 0; })) return;
+            valid_ = valid;
+        }
+        keys_.resize(table_count_);
+        if (palantir_) {
+            columns(f, 0, 3);
+            columns(f, 3, 4);
+            columns(f, 7, 6);
+        } else if (finesse_) {
+            sorted_ = f;
+            for (size_t start = 0; start < count_; start += table_count_)
+                std::sort(sorted_.begin() + start, sorted_.begin() + start + table_count_);
+            columns(sorted_, 0, table_count_);
+        } else if (sf_) columns(f, 0, table_count_, !odess_);
+        else std::copy(f.begin(), f.end(), keys_.begin());
+    }
+
+    Match searchPrepared(bool rank_all = true) {
+        ranked_.clear();
+        if (keys_.empty()) return {};
+        if (!palantir_) return searchTier(0, table_count_, 0, rank_all);
+        Match m = searchTier(0, 3, 1, false);
+        if (m.id == no_id) m = searchTier(3, 7, 2, false);
+        if (m.id == no_id) m = searchTier(7, 13, 3, false);
+        return m;
+    }
+
+    bool admit(const Match& m) const {
+        if (adaptive_) return ada_.admit(m);
+        return m.id != no_id && (!ipdps_ || m.k >= lower_);
+    }
+
+    void insertPrepared(Id id, size_t depth, const Match& m) {
+        if (keys_.empty() || (max_depth_ && depth >= max_depth_) ||
+            (palantir_ && m.tier == 1) || (ipdps_ && m.k > threshold_) ||
+            (adaptive_ && m.k > ada_.insertion())) {
             ++stats_.skipped;
             return;
         }
-        validate(f);
-        for (size_t i = 0; i < tables_.size(); ++i) {
-            auto& b = tables_[i][key(f, i)];
-            if (first_ && !b.empty()) {
-                b.back() = id;
+        for (size_t i = 0; i < table_count_; ++i) {
+            if (argus_ && !valid_[i]) continue;
+            if (first_) {
+                if (newest_[i].insert_or_assign(keys_[i], id).second) {
+                    ++buckets_;
+                    stats_.logical += sizeof(uint64_t) + sizeof(Id);
+                    longest_ = 1;
+                } else ++stats_.evicted;
+                continue;
+            }
+            auto entry = tables_[i].try_emplace(keys_[i]);
+            if (entry.second) {
+                ++buckets_;
+                stats_.logical += sizeof(uint64_t);
+            }
+            Bucket& b = entry.first->second;
+            if (argus_ && b.ids.size() == cap_) {
+                b.ids[b.oldest] = id;
+                if (++b.oldest == cap_) b.oldest = 0;
                 ++stats_.evicted;
             } else {
-                if (b.empty()) stats_.logical += sizeof(Table::key_type);
-                const size_t old = b.capacity();
-                b.push_back(id);
-                capacity_bytes_ += (b.capacity() - old) * sizeof(Id);
+                const size_t old = b.ids.capacity();
+                if (argus_ && b.ids.size() == old)
+                    b.ids.reserve(std::min(cap_, old ? 2 * old : 1));
+                b.ids.push_back(id);
+                capacity_bytes_ += (b.ids.capacity() - old) * sizeof(Id);
                 stats_.logical += sizeof(Id);
+                longest_ = std::max(longest_, b.ids.size());
             }
         }
         ++stats_.inserted;
     }
 
+    // Convenience calls for dense single-tier indexes. The pipeline passes
+    // the full Match to insertPrepared to preserve Palantir's tier decision.
+    Match search(const Features& f, bool rank_all = true) {
+        prepare(f);
+        return searchPrepared(rank_all);
+    }
+    void insert(Id id, const Features& f, size_t depth, size_t k, double /*gain*/) {
+        prepare(f);
+        Match m;
+        m.k = k;
+        if (palantir_) m = searchPrepared();
+        insertPrepared(id, depth, m);
+    }
+    AdaControl& ada() { return ada_; }
+    const std::vector<Id>& ranked() const { return ranked_; }
+    size_t bucketCount() const { return buckets_; }
+    size_t longestBucket() const { return longest_; }
     IndexStats stats() const {
         IndexStats result = stats_;
-        result.estimated = capacity_bytes_ + tables_.capacity() * sizeof(Table)
-                           + limits_.capacity() * sizeof(size_t);
-        for (const auto& table : tables_) {
+        result.estimated = capacity_bytes_ + tables_.capacity() * sizeof(Table) +
+                           newest_.capacity() * sizeof(FirstTable) + limits_.capacity() * sizeof(size_t);
+        for (const auto& table : tables_)
             result.estimated += table.bucket_count() * sizeof(void*) +
                 table.size() * (sizeof(Table::value_type) + 2 * sizeof(void*));
-        }
-        if (first_) result.cap = 1;
+        for (const auto& table : newest_)
+            result.estimated += table.bucket_count() * sizeof(void*) +
+                table.size() * (sizeof(FirstTable::value_type) + 2 * sizeof(void*));
         return result;
     }
-
-private:
-    void validate(const Features& f) const {
-        if (f.size() != count_) throw std::invalid_argument("feature count mismatch");
-    }
-
-    uint64_t key(const Features& f, size_t i) const {
-        if (!sf_) return f[i];
-        return XXH64(f.data() + i * width_, width_ * sizeof(uint32_t), 0);
-    }
-
-    // The intentionally table-wide sawtooth and destructive half-window
-    // reproduce the IPDPS ILB. The new journal index never calls this code.
-    size_t ilb(Bucket& b, size_t table) {
-        size_t& limit = limits_[table];
-        const size_t n = std::min(b.size(), limit);
-        if (n == limit) {
-            ++limit;
-            if (n > monitor_) {
-                limit = std::max<size_t>(1, n / 2);
-                const size_t dropped = b.size() - limit;
-                b.erase(b.begin(), b.begin() + static_cast<std::ptrdiff_t>(dropped));
-                stats_.evicted += dropped;
-                stats_.logical -= dropped * sizeof(Id);
-            }
-        }
-        return std::min(n, b.size());
-    }
-
-    bool sf_, first_, legacy_, oracle_;
-    size_t width_, count_, max_depth_, threshold_, monitor_;
-    std::vector<Table> tables_;
-    std::vector<size_t> limits_;
-    std::unordered_map<Id, Score> scores_;
-    std::vector<Id> ranked_;
-    IndexStats stats_;
-    uint64_t capacity_bytes_ = 0;
 };
-
 }  // namespace journal

@@ -4,20 +4,69 @@ Official source code for **Achieving Better Benefits via Flexible Feature Matchi
 
 ## BePro-J journal branch
 
-Run `make -j4` to build the original programs, `build/bepro_journal` and `build/bench_suite`.
-See the [journal design, measurements and replication guide](docs/JOURNAL_DESIGN_AND_BENCHMARK.md)
-for the single-pass pipeline, all eight schemes, algorithm source and metric definitions.
-BePro-J defaults to one-hop restoration and amortized anchor refresh with
-`--refresh-beta 1.25`. Use `--refresh-mode fixed --refresh-margin 0.30` or
-`--no-refresh` for the paired controls. The microbenchmark and TC runners
-produce `comparison.csv` with per-stream median byte savings against the disabled policy.
+`build/bepro_journal` runs 13 main schemes and the sampled `gear-bestfit` diagnostic.
+They share a single FastCDC pass, XXH64 with byte verification, LZ4, xdelta3,
+stage timers and a one-hop restore limit by default. BePro-J uses amortized
+anchor refresh with `--refresh-beta 1.25`. Compare with
+`--refresh-mode fixed --refresh-margin 0.30` and `--no-refresh`.
+See the [design, measurements and replication guide](docs/JOURNAL_DESIGN_AND_BENCHMARK.md)
+for the algorithm, audit, all metrics and cluster commands.
 
 ```bash
+make -j4 && make test && make sanitize && make ubsan && make check-algorithms
 build/bepro_journal INPUT --scheme bepro-j --verify-restore --exact-lz4-compare
+build/bepro_journal INPUT --scheme argus --argus-bins 12 --bucket-cap 4096
 REPS=3 build/bench_suite INPUT build/comparison
-scripts/run_journal_microbench.sh
+REPS=3 MIB=12 ORACLE_STRIDE=10 scripts/run_journal_microbench.sh
+VERIFY=1 REPS=1 MIB=12 ORACLE_STRIDE=10 scripts/run_journal_microbench.sh build/restore-new
 scripts/run_tc_experiments.sh INPUT_DIR NEW_OUTPUT_DIR
+DATASETS='CHM=archive 01.bin,VMS=images.bin' REPS=1 VERIFY=1 \
+  scripts/run_tc_experiments.sh INPUT_DIR NEW_CUSTOM_DIR
 ```
+
+Use a fresh output directory per run. The TC runner defaults to `Scilab LNX CHM WEB VMS SOF SYN`
+with a `.bin` suffix. `summary.csv` contains per-run data, `medians.csv` aggregates
+repetitions, and `comparison.csv` compares refresh policies on each stream.
+The combined `tc_main.tex` contains standalone tables for the main schemes.
+
+### External baseline and prototype audit
+
+First chooses the newest ID in the first matching table. Best maximizes
+the number of matching super-features, breaking ties by newest ID.
+
+| Method | Changes in the journal runner |
+| --- | --- |
+| Finesse | Bound each Rabin window by the subchunk length, skip incomplete sketches, validate dimensions and sort before transposing. |
+| N-Trans | Bound short windows and vote across SF hits even if their intersection is empty. |
+| Odess | Use the original Gear maxima and transposed groups. Skip empty samples. Use `--odess-direction min` for the shared feature control. |
+| Palantir | Require 12 Gear minima and search 3, 4, then 6 tables. Skip empty samples and suppress insertion on a first-tier hit. |
+| Argus | Use high 16-bit prefixes, a validity flag and affine pair per bin, read-only lookup and full voting over retained IDs. Default to 12 bins and 4,096 IDs per bucket. |
+| IPDPS / Ada | Keep distinct table limits. Ada checks the reference before reading and only observes actual encoded payloads. |
+| xdelta3 | Use valid zero-length decoder ranges for empty VCDIFF sections and check ADD lengths before pointer arithmetic. |
+
+### Synthetic results
+
+Each cell gives **DRR / end-to-end MiB/s**, the per-metric medians of three runs
+on macOS ARM64. A is a skewed web stream, B mixes low similarity and noise,
+C contains versioned code, and D switches among these workloads. Each stream
+is 12 MiB. [Raw runs](docs/measurements/summary.csv) and
+[restore checks](docs/measurements/verified.csv) are separate.
+
+| Scheme | A | B | C | D |
+| --- | ---: | ---: | ---: | ---: |
+| dedup-lz4 | 1.0042 / 1804.9 | 1.0016 / 1899.6 | 3.1424 / 801.1 | 1.5246 / 1116.4 |
+| finesse-first | 1.1020 / 216.1 | 1.0016 / 233.1 | 10.3815 / 170.3 | 1.8922 / 193.3 |
+| finesse-best | 1.1020 / 215.1 | 1.0016 / 231.9 | 10.3815 / 172.8 | 1.8922 / 195.8 |
+| ntrans-first | 1.1250 / 205.8 | 1.0016 / 229.3 | 12.7207 / 157.8 | 1.9452 / 189.6 |
+| ntrans-best | 1.1250 / 208.9 | 1.0016 / 228.9 | 12.7207 / 158.3 | 1.9452 / 186.6 |
+| odess-first | 1.1248 / 628.1 | 1.0016 / 857.5 | 11.9939 / 246.2 | 1.9305 / 403.2 |
+| odess-best | 1.1248 / 622.0 | 1.0016 / 860.9 | 12.0471 / 252.7 | 1.9305 / 386.3 |
+| palantir-first | 1.1337 / 577.3 | 1.0020 / 653.9 | 8.1221 / 125.3 | 1.8738 / 212.1 |
+| palantir-best | 1.1337 / 561.9 | 1.0020 / 648.3 | 8.1507 / 125.5 | 1.8754 / 210.7 |
+| argus | 1.0369 / 68.9 | 1.0089 / 122.8 | 5.3289 / 74.5 | 1.7296 / 85.9 |
+| ipdps-bepro | 1.1314 / 487.7 | 1.0020 / 678.7 | 11.0357 / 174.2 | 1.9327 / 296.1 |
+| ada-bepro | 1.0571 / 64.9 | 1.0057 / 209.6 | 11.2239 / 185.7 | 1.9308 / 150.1 |
+| bepro-j | 1.1292 / 396.3 | 1.0025 / 506.2 | 12.5183 / 196.2 | 1.9279 / 272.3 |
 
 The remaining sections describe the original IPDPS programs.
 
@@ -62,14 +111,14 @@ BePro improves post-deduplication delta compression by combining:
 - POSIX threads (`pthread`)
 - `make`
 
-No external third-party libraries (such as OpenSSL or zlib) are required. Verified on both Linux and macOS (x86_64 and ARM64).
+No external third-party libraries (such as OpenSSL or zlib) are required. This journal benchmark was run on macOS ARM64.
 
 ## Building
 
 From the repository root:
 
 ```bash
-# Build all binaries (build/bepro, build/bestfit, build/fastcdc64)
+# Build the original programs, journal CLI and benchmark runner
 make
 
 # Run unit and end-to-end regression tests
