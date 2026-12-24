@@ -12,6 +12,7 @@
 
 #include "bePro/baselines.h"
 #include "bePro/bepro_journal.h"
+#include "bePro/journal_input.h"
 #include "bePro/journal_metrics.h"
 #include "fastcdc-c/fastcdc.h"
 #include "util/lz4.h"
@@ -45,19 +46,13 @@ class Pipeline {
     std::unordered_multimap<uint64_t, Id> hashes;
     std::vector<uint64_t> latency;
     std::vector<char> base, trial, delta, compressed, restored;
-    int fd = -1;
+    InputStream stream;
+    bool started = false;
     static constexpr size_t max_len = FASTCDC_MAX_SIZE;
     static constexpr size_t inf = SIZE_MAX;
 
     void read(const Record& r) {
-        size_t done = 0;
-        while (done < r.len) {
-            const ssize_t n = ::pread(fd, base.data() + done, r.len - done,
-                                      static_cast<off_t>(r.offset + done));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) throw std::runtime_error("short reference read");
-            done += static_cast<size_t>(n);
-        }
+        stream.pread(r.offset, base.data(), r.len);
     }
 
     bool duplicate(const char* p, size_t n) {
@@ -351,27 +346,24 @@ public:
     const Admission& admission() const { return gf; }
 
     Stats run(const std::string& path) {
-        if (fd != -1) throw std::logic_error("pipeline is single-use");
-        if (!std::filesystem::is_regular_file(path)) throw std::runtime_error("expected a regular input file");
-        if (!c.trace_csv.empty() && std::filesystem::exists(c.trace_csv) &&
-            std::filesystem::equivalent(path, c.trace_csv))
-            throw std::invalid_argument("trace would overwrite input");
-        std::unique_ptr<FILE, decltype(&std::fclose)> file(std::fopen(path.c_str(), "rb"), &std::fclose);
-        if (!file) throw std::runtime_error("cannot open input");
-        fd = fileno(file.get());
+        if (started) throw std::logic_error("pipeline is single-use");
+        started = true;
+        stream.open(path, c.manifest, c.max_files, c.trace_csv);
         Trace trace(c);
         fastCDC_init();
         std::vector<unsigned char> buffer(1 << 20);
         const auto begin = Clock::now();
         size_t pos = 0, end = 0;
+        bool eof = false;
         while (true) {
             const auto start = Clock::now();
-            if (end - pos < max_len && !std::feof(file.get())) {
+            if (end - pos < max_len && !eof) {
                 const size_t keep = end - pos;
                 std::memmove(buffer.data(), buffer.data() + pos, keep);
                 pos = 0;
-                end = keep + std::fread(buffer.data() + keep, 1, buffer.size() - keep, file.get());
-                if (std::ferror(file.get())) throw std::runtime_error("input read error");
+                const size_t got = stream.readNext(buffer.data() + keep, buffer.size() - keep);
+                end = keep + got;
+                if (got == 0) eof = true;
             }
             if (pos == end) { s.ns[Chunk] += since(start); break; }
             const int len = normalized_chunking_64(buffer.data() + pos, int(std::min(max_len, end - pos)));
@@ -380,6 +372,7 @@ public:
             process(buffer.data() + pos, size_t(len), trace);
             pos += size_t(len);
         }
+        stream.close();
         s.final_budget = is_j ? budget.value() : 0;
         if (!is_j) {
             s.baseline_buckets = baseline.bucketCount();

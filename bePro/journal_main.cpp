@@ -7,7 +7,8 @@
 
 namespace {
 void usage() {
-    std::cout << R"(Usage: bepro_journal INPUT [options]
+    std::cout << R"(Usage: bepro_journal [INPUT | --manifest MANIFEST] [options]
+  --input PATH  --manifest PATH (TSV with path column or one file per line)  --max-files N (0 = all)
   --scheme dedup-lz4|finesse-first|finesse-best|ntrans-first|ntrans-best|odess-first|odess-best
            palantir-first|palantir-best|argus|ipdps-bepro|ada-bepro|bepro-j|gear-bestfit
   --verify-restore  --exact-lz4-compare  --lz4-fallback-ratio 0.5  --metadata-bytes 8
@@ -111,11 +112,15 @@ int main(int argc, char** argv) {
             else if (flag == "--trace-csv") c.trace_csv = arg();
             else if (flag == "--csv") csv = true;
             else if (flag == "--baseline-bytes") base = integer(arg());
+            else if (flag == "--manifest" && input.empty()) { input = arg(); c.manifest = true; }
+            else if (flag == "--max-files") c.max_files = integer(arg());
             else if (flag == "--input" && input.empty()) input = arg();
             else if (!flag.empty() && flag.front() != '-' && input.empty()) input = flag;
             else throw std::invalid_argument("unknown or extra argument " + flag);
         }
         if (input.empty()) { usage(); return 2; }
+        if (c.max_files && !c.manifest)
+            throw std::invalid_argument("--max-files requires --manifest");
         // Old commands with a margin but no mode retain the fixed policy.
         if (margin_set && !mode_set) c.refresh_mode = "fixed";
         if (!usesSuperFeatures(c) && !isPalantir(c) && c.scheme != "argus" &&

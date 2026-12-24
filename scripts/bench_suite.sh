@@ -22,12 +22,18 @@ mkdir -p "$out"
 mkdir "$out/runs"  # refuse accidental reuse of an experiment
 bin="$root/build/bepro_journal"
 base=0
+input_flag=--input
+base_name=$(basename "$input")
+if [[ $input == *.manifest || $input == *.list || $base_name == *manifest*.tsv ]]; then
+    input_flag=--manifest
+fi
 run_case() {
     local variant=$1 scheme=$2 file trace
     shift 2
     file="$out/runs/$variant.$rep.csv"
     trace="$out/runs/$variant.$rep.trace.csv"
-    local args=(--input "$input" --scheme "$scheme" --csv --window "${WINDOW:-100}" --trace-csv "$trace")
+    local args=("$input_flag" "$input" --scheme "$scheme" --csv --window "${WINDOW:-100}" --trace-csv "$trace")
+    if [[ $input_flag == --manifest && -n ${MAX_FILES:-} ]]; then args+=(--max-files "$MAX_FILES"); fi
     if [[ $base != 0 ]]; then args+=(--baseline-bytes "$base"); fi
     if [[ ${VERIFY:-0} == 1 ]]; then args+=(--verify-restore); fi
     printf '%q ' "$bin" "${args[@]}" "$@" >> "$out/commands.sh"

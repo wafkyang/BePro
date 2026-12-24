@@ -27,6 +27,8 @@ struct Config {
     double rho_low = 0.1, rho_high = 0.3, eta_expand = 0.05;
     bool rare_first = true, im = true, adaptive_gf = true, budget_ctrl = true;
     bool verify = false, exact = false, prune = true;
+    bool manifest = false;
+    size_t max_files = 0;
 };
 struct Match {
     Id id = no_id;

@@ -9,6 +9,9 @@ CFLAGS_CORE := $(OPT_FLAGS) $(COMMON_DEFINES) -std=c11 -I.
 CFLAGS_VENDOR := $(CFLAGS_CORE) -Wall -Wextra
 CXXFLAGS := $(OPT_FLAGS) $(COMMON_DEFINES) -std=c++17 -pthread $(WARN_CXXFLAGS) -I.
 LDFLAGS := -pthread
+ifeq ($(shell $(CXX) --version 2>/dev/null | grep -qiE 'g\+\+|gcc' && $(CXX) -dumpversion 2>/dev/null | awk -F. '{print ($$1 == 8) ? 1 : 0}'),1)
+LDFLAGS += -lstdc++fs
+endif
 
 BUILD_DIR := build
 SAN_DIR := build/san

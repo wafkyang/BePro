@@ -15,6 +15,8 @@ for the algorithm, audit, all metrics and cluster commands.
 ```bash
 make -j4 && make test && make sanitize && make ubsan && make check-algorithms
 build/bepro_journal INPUT --scheme bepro-j --verify-restore --exact-lz4-compare
+build/bepro_journal --manifest path/to/experiment-manifest.tsv --scheme bepro-j --verify-restore
+build/bepro_journal --manifest path/to/experiment-manifest.tsv --max-files 10 --scheme bepro-j
 build/bepro_journal INPUT --scheme argus --argus-bins 12 --bucket-cap 4096
 REPS=3 build/bench_suite INPUT build/comparison
 REPS=3 MIB=12 ORACLE_STRIDE=10 scripts/run_journal_microbench.sh

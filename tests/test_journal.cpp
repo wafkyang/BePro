@@ -520,6 +520,110 @@ void test_runs(const fs::path& dir) {
     { std::ofstream output(tiny); output << 'x'; }
     assert(check(c, tiny).raw == 1);
 }
+
+void test_manifest_input(const fs::path& dir) {
+    const auto full = dir / "journal_fixture.bin";
+    std::ifstream in(full, std::ios::binary);
+    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    assert(raw.size() > 200000);
+
+    // Split across >128 segments (including mid-chunk splits and an empty segment)
+    // to verify cross-boundary chunking, cross-boundary pread, and FD-cache eviction.
+    const auto seg_dir = dir / "manifest_segs";
+    fs::create_directories(seg_dir);
+    const auto tsv = dir / "experiment-manifest.tsv";
+    const auto lst = dir / "parts.list";
+    std::ofstream tsv_out(tsv), lst_out(lst);
+    tsv_out << "version\tpath\tbytes\tsha256\n";
+    lst_out << "# plain manifest with comments\n\n";
+
+    size_t pos = 0, idx = 0;
+    const size_t step = std::max<size_t>(1, raw.size() / 135);
+    while (pos < raw.size()) {
+        if (idx == 3) {
+            const auto empty_seg = seg_dir / "seg_empty.tar";
+            { std::ofstream z(empty_seg, std::ios::binary); }
+            tsv_out << "000\tmanifest_segs/seg_empty.tar\t0\tdeadbeef\n";
+            lst_out << fs::absolute(empty_seg).string() << "\n";
+        }
+        const size_t n = std::min(step + (idx % 7) * 113, raw.size() - pos);
+        const std::string name = "seg_" + std::to_string(idx) + ".tar";
+        const auto seg_path = seg_dir / name;
+        {
+            std::ofstream out(seg_path, std::ios::binary);
+            out.write(raw.data() + pos, static_cast<std::streamsize>(n));
+            assert(out.good());
+        }
+        tsv_out << (idx + 1) << "\tmanifest_segs/" << name << "\t" << n << "\t00\n";
+        lst_out << "manifest_segs/" << name << "\n";
+        pos += n;
+        ++idx;
+    }
+    tsv_out.close();
+    lst_out.close();
+    assert(idx > 130);
+
+    Config single;
+    single.scheme = "bepro-j";
+    single.exact = true;
+    single.verify = true;
+    single.window = 11;
+    Pipeline p_single(single);
+    const Stats s_single = p_single.run(full.string());
+
+    for (const auto& mpath : {tsv, lst}) {
+        Config mc = single;
+        mc.manifest = true;
+        Pipeline p_m(mc);
+        const Stats s_m = p_m.run(mpath.string());
+        assert(s_m.bytes == s_single.bytes);
+        assert(s_m.blocks == s_single.blocks);
+        assert(s_m.unique == s_single.unique);
+        assert(s_m.unique_bytes == s_single.unique_bytes);
+        assert(s_m.stored == s_single.stored);
+        assert(s_m.delta == s_single.delta);
+        assert(s_m.lz4 == s_single.lz4);
+        assert(s_m.raw == s_single.raw);
+        assert(s_m.attempts == s_single.attempts);
+        assert(s_m.verified == s_single.blocks);
+        assert(s_m.anchor_refreshes == s_single.anchor_refreshes);
+    }
+
+    // max_files cap stops cleanly after the first 2 segments.
+    Config capped = single;
+    capped.manifest = true;
+    capped.max_files = 2;
+    Pipeline p_cap(capped);
+    const Stats s_cap = p_cap.run(tsv.string());
+    const uint64_t two_size = fs::file_size(seg_dir / "seg_0.tar") + fs::file_size(seg_dir / "seg_1.tar");
+    assert(s_cap.bytes == two_size && s_cap.verified == s_cap.blocks);
+
+    // Byte size mismatch in TSV is rejected.
+    const auto bad_tsv = dir / "bad-manifest.tsv";
+    {
+        std::ofstream out(bad_tsv);
+        out << "version\tpath\tbytes\n001\tmanifest_segs/seg_0.tar\t1\n";
+    }
+    bool failed = false;
+    try {
+        Config bc = single;
+        bc.manifest = true;
+        Pipeline p_bad(bc);
+        (void)p_bad.run(bad_tsv.string());
+    } catch (const std::runtime_error&) { failed = true; }
+    assert(failed);
+
+    // Trace aliasing either manifest or segment is rejected.
+    failed = false;
+    try {
+        Config tc = single;
+        tc.manifest = true;
+        tc.trace_csv = (seg_dir / "seg_0.tar").string();
+        Pipeline p_tr(tc);
+        (void)p_tr.run(tsv.string());
+    } catch (const std::invalid_argument&) { failed = true; }
+    assert(failed);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -534,5 +638,6 @@ int main(int argc, char** argv) {
     test_amortized_control();
     test_amortized_stream(argv[1]);
     test_probe_recovery(argv[1]);
-    std::cout << "Journal tests passed (14 schemes, 19200 differential searches, restore, depth, calibration, fixed and amortized refresh, control, telemetry).\n";
+    test_manifest_input(argv[1]);
+    std::cout << "Journal tests passed (14 schemes, 19200 differential searches, restore, depth, calibration, fixed and amortized refresh, control, telemetry, multi-file manifest).\n";
 }

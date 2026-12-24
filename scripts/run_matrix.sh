@@ -26,7 +26,7 @@ make -C "$root" bench_suite
     "${CXX:-c++}" --version
     git -C "$root" rev-parse HEAD
     git -C "$root" status --short
-    echo "PROFILE=$PROFILE REPS=$REPS ORACLE_STRIDE=$ORACLE_STRIDE WINDOW=${WINDOW:-100} VERIFY=${VERIFY:-0}"
+    echo "PROFILE=$PROFILE REPS=$REPS ORACLE_STRIDE=$ORACLE_STRIDE WINDOW=${WINDOW:-100} VERIFY=${VERIFY:-0} MAX_FILES=${MAX_FILES:-0}"
     echo "DATASETS=${labels:1:${#labels}-2}"
     if [[ $PROFILE == micro ]]; then echo "MIB=${MIB:-12}"; fi
     echo "Source and executable checksums (POSIX cksum)"

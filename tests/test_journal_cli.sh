@@ -125,4 +125,27 @@ for pair in '--scheme unknown' '--feature-extractor bad' '--window 0' '--budget 
     fi
     grep -q '^bepro_journal: ' "$dir/cli_error.txt"
 done
-echo "Journal CLI passed (14 verified schemes, CSV identities, invalid arguments)."
+# Verify CLI --manifest matches single-file output and supports --max-files.
+"$bin" --manifest "$dir/experiment-manifest.tsv" --scheme bepro-j --verify-restore --exact-lz4-compare --csv > "$dir/cli_manifest.csv"
+"$bin" --input "$input" --scheme bepro-j --verify-restore --exact-lz4-compare --csv > "$dir/cli_single.csv"
+awk -F, '
+    FNR==1 {for (i=1;i<=NF;++i) col[$i]=i; next}
+    FNR==2 {
+        ++r
+        bytes[r]=$(col["total_bytes"]); stored[r]=$(col["stored_bytes"])
+        chunks[r]=$(col["chunks"]); ver[r]=$(col["verified"])
+    }
+    END {if (r!=2 || bytes[1]!=bytes[2] || stored[1]!=stored[2] || chunks[1]!=chunks[2] || ver[1]!=chunks[1]) exit 1}
+' "$dir/cli_manifest.csv" "$dir/cli_single.csv"
+"$bin" --manifest "$dir/experiment-manifest.tsv" --max-files 2 --scheme bepro-j --verify-restore --csv > "$dir/cli_manifest_cap.csv"
+awk -F, '
+    NR==1 {for (i=1;i<=NF;++i) col[$i]=i; next}
+    NR==2 {if (!$(col["total_bytes"]) || $(col["verified"])!=$(col["chunks"])) exit 1}
+    END {if (NR!=2) exit 1}
+' "$dir/cli_manifest_cap.csv"
+if "$bin" --input "$input" --max-files 1 > /dev/null 2>"$dir/cli_error.txt"; then
+    echo "unexpected CLI success for --max-files without --manifest" >&2
+    exit 1
+fi
+grep -q '^bepro_journal: ' "$dir/cli_error.txt"
+echo "Journal CLI passed (14 verified schemes, CSV identities, invalid arguments, multi-file manifest)."
