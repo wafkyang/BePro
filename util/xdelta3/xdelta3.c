@@ -1071,7 +1071,8 @@ xd3_build_code_table (const xd3_code_table_desc *desc, xd3_dinst *tbl)
 static const xd3_dinst*
 xd3_rfc3284_code_table (void)
 {
-  static xd3_dinst __rfc3284_code_table[256];
+  /* Concurrent encoders can reach this lazy initialization together. */
+  static _Thread_local xd3_dinst __rfc3284_code_table[256];
 
   if (__rfc3284_code_table[0].type1 != XD3_RUN)
     {

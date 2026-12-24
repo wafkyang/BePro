@@ -5,6 +5,7 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <thread>
 #include "bePro/journal_pipeline.h"
 #include "tests/journal_index_tests.h"
 #include "tests/journal_baseline_tests.h"
@@ -521,6 +522,125 @@ void test_runs(const fs::path& dir) {
     assert(check(c, tiny).raw == 1);
 }
 
+void test_oracle_search() {
+    Config c;
+    c.scheme = "gear-bestfit";
+    std::mt19937 rng(4819);
+    for (size_t width : {1, 3, 12, 23}) {
+        c.features = width;
+        c.prune = true;
+        c.oracle_max_candidates = 0;
+        BaselineIndex fast(c);
+        c.prune = false;
+        BaselineIndex full(c);
+        c.oracle_max_candidates = 5;
+        BaselineIndex capped(c);
+        auto draw = [&] {
+            Features f(width);
+            for (size_t i = 0; i < width; ++i)
+                f[i] = rng() % (i % 3 == 0 ? 2 : i % 3 == 1 ? 17 : 1000);
+            return f;
+        };
+        for (Id id = 0; id < 500; ++id) {
+            const auto f = draw();
+            const size_t depth = rng() % 5 == 0;
+            for (auto* index : {&fast, &full, &capped}) index->insert(id, f, depth, 0, 0);
+            for (const auto& q : {f, draw()}) {
+                const Match ref = full.search(q, false);
+                const Match got = fast.search(q, false);
+                assert(got.id == ref.id && got.k == ref.k && fast.ranked().empty());
+                assert(got.checks + got.pruned == ref.checks);
+                if (id % 25 == 0) {
+                    full.search(q);
+                    capped.search(q);
+                    assert(capped.ranked().size() == std::min<size_t>(5, full.ranked().size()));
+                    assert(std::equal(capped.ranked().begin(), capped.ranked().end(), full.ranked().begin()));
+                }
+            }
+        }
+    }
+    // The highest ID matches only the hot bucket. Two older IDs tie at
+    // three votes, including the hot bucket skipped by a naive early exit.
+    c = Config{};
+    c.scheme = "gear-bestfit";
+    c.features = 4;
+    BaselineIndex hot(c);
+    for (Id i = 0; i < 20000; ++i)
+        hot.insert(i, {1, i == 10 || i == 20 ? 2u : 0u, i == 10 ? 3u : 0u,
+                       i == 20 ? 4u : 0u}, 0, 0, 0);
+    const auto m = hot.search({1, 2, 3, 4}, false);
+    assert(m.id == 20 && m.k == 3 && m.pruned >= 19990);
+}
+
+void test_oracle_pipeline(const fs::path& dir) {
+    const auto file = dir / "journal_fixture.bin";
+    const auto manifest = dir / "experiment-manifest.tsv";
+    Config c;
+    c.scheme = "gear-bestfit";
+    c.verify = c.exact = true;
+    c.max_chain_depth = 0;  // retain all versions, including the delta winners
+    c.top_k = 2;
+    Pipeline serial(c);
+    const Stats ref = serial.run(file.string());
+    assert(ref.attempts > 4 * ref.unique && ref.positive && ref.regret && !ref.failed);
+    auto compare = [&](const Config& cfg, const Pipeline& expected, const Stats& a) {
+        Pipeline run(cfg);
+        const Stats b = run.run((cfg.manifest ? manifest : file).string());
+        assert(b.timed() <= b.total_ns && b.verified == b.blocks && b.verified == a.verified);
+        assert(b.attempts == a.attempts && b.failed == a.failed && b.stored == a.stored);
+        assert(b.delta == a.delta && b.samples == a.samples && b.positive == a.positive);
+        assert(b.oracle_gain == a.oracle_gain && b.regret == a.regret);
+        assert(b.regret_k == a.regret_k && b.recall == a.recall);
+        assert(run.catalog().size() == expected.catalog().size());
+        for (size_t i = 0; i < run.catalog().size(); ++i) {
+            assert(run.catalog()[i].ref == expected.catalog()[i].ref);
+            assert(run.catalog()[i].depth == expected.catalog()[i].depth);
+        }
+    };
+    c.threads = 4;
+    compare(c, serial, ref);
+    c.manifest = true;
+    compare(c, serial, ref);
+    c.threads = 1;
+    compare(c, serial, ref);
+    c.manifest = false;
+    c.oracle_max_candidates = 4;
+    Pipeline limited(c);
+    const Stats cap = limited.run(file.string());
+    assert(cap.attempts <= 4 * cap.samples && cap.attempts < ref.attempts);
+    assert(cap.attempts > 3 * cap.samples && cap.verified == cap.blocks && !cap.failed);
+    c.threads = 4;
+    compare(c, limited, cap);
+    c.oracle_max_candidates = 0;
+    c.threads = 1;
+    c.sample_stride = 3;
+    c.prune = false;
+    Pipeline exhaustive(c);
+    const Stats sparse = exhaustive.run(file.string());
+    c.prune = true;
+    c.threads = 4;
+    c.manifest = true;
+    compare(c, exhaustive, sparse);
+
+    // Force repeated LRU evictions during concurrent, cross-segment reads.
+    std::ifstream in(file, std::ios::binary);
+    const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    InputStream stream;
+    stream.open(manifest.string(), true, 0, "");
+    assert(stream.segmentCount() > 128);
+    std::vector<std::thread> readers;
+    for (size_t i = 0; i < 4; ++i) readers.emplace_back([&, i] {
+        std::mt19937 gen(107 + i);
+        std::vector<char> buf(32768);
+        for (size_t j = 0; j < 400; ++j) {
+            const size_t offset = gen() % (raw.size() - buf.size() + 1);
+            stream.pread(offset, buf.data(), buf.size());
+            assert(!std::memcmp(buf.data(), raw.data() + offset, buf.size()));
+        }
+    });
+    for (auto& reader : readers) reader.join();
+}
+
 void test_manifest_input(const fs::path& dir) {
     const auto full = dir / "journal_fixture.bin";
     std::ifstream in(full, std::ios::binary);
@@ -639,5 +759,7 @@ int main(int argc, char** argv) {
     test_amortized_stream(argv[1]);
     test_probe_recovery(argv[1]);
     test_manifest_input(argv[1]);
-    std::cout << "Journal tests passed (14 schemes, 19200 differential searches, restore, depth, calibration, fixed and amortized refresh, control, telemetry, multi-file manifest).\n";
+    test_oracle_search();
+    test_oracle_pipeline(argv[1]);
+    std::cout << "Journal tests passed (14 schemes, 19200 index and 4000 oracle differential searches, parallel restore, depth, calibration, fixed and amortized refresh, control, telemetry, multi-file manifest).\n";
 }

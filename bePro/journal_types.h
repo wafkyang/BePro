@@ -19,6 +19,7 @@ struct Config {
     size_t bucket_cap = 4096, memory_budget_mb = 0;
     size_t budget = 512, budget_min = 32, budget_max = 8192, window = 100;
     size_t warm = 8, probe_period = 32, metadata = 8, sample_stride = 1, top_k = 5;
+    size_t threads = 1, oracle_max_candidates = 0;
     size_t cal_period = 16;
     size_t refresh_warm = 8, refresh_period = 32;
     double refresh_beta = 1.25;

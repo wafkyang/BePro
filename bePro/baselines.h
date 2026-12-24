@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "bePro/journal_ada.h"
@@ -21,6 +23,7 @@ class BaselineVotes {
     };
     std::vector<Vote> votes_;
     std::vector<size_t> slots_;  // zero or index + 1
+    std::vector<std::pair<size_t, Id>> order_;
 
     size_t locate(Id id) const {
         const size_t mask = slots_.size() - 1;
@@ -59,14 +62,17 @@ public:
             best.rank = v.rank;
         }
     }
-    void rank(std::vector<Id>& ids) const {
-        ids.reserve(votes_.size());
-        for (const auto& v : votes_) ids.push_back(v.id);
-        const auto count = [this](Id id) { return votes_[slots_[locate(id)] - 1].count; };
-        std::sort(ids.begin(), ids.end(), [&](Id a, Id b) {
-            const size_t x = count(a), y = count(b);
-            return x == y ? a > b : x > y;
-        });
+    void rank(std::vector<Id>& ids, size_t cap = 0) {
+        order_.clear();
+        order_.reserve(votes_.capacity());
+        for (const auto& v : votes_) order_.emplace_back(v.count, v.id);
+        if (cap && cap < order_.size()) {
+            std::nth_element(order_.begin(), order_.begin() + cap, order_.end(), std::greater<>());
+            order_.resize(cap);
+        }
+        std::sort(order_.begin(), order_.end(), std::greater<>());
+        ids.reserve(cap ? std::min(cap, order_.capacity()) : order_.capacity());
+        for (const auto& entry : order_) ids.push_back(entry.second);
     }
 };
 
@@ -84,12 +90,20 @@ class BaselineIndex {
 
     const bool first_, finesse_, odess_, palantir_, argus_, ipdps_, adaptive_, oracle_, sf_;
     const size_t count_, max_depth_, threshold_, lower_, monitor_, cap_, table_count_;
+    const size_t oracle_cap_;
+    bool prune_oracle_;
     AdaControl ada_;
     std::vector<Table> tables_;
     std::vector<FirstTable> newest_;
     std::vector<size_t> limits_;
     BaselineVotes votes_;
     std::vector<Id> ranked_;
+    struct Cursor {
+        const Id* begin;
+        const Id* end;
+        Id newest() const { return end[-1]; }
+    };
+    std::vector<Cursor> active_;
     std::vector<uint64_t> keys_, group_;
     std::vector<uint8_t> valid_;
     Features sorted_;
@@ -129,6 +143,50 @@ class BaselineIndex {
         return std::min(take, b.ids.size());
     }
 
+    Match searchOracle() {
+        Match best;
+        size_t planned = 0;
+        active_.clear();
+        for (size_t i = 0; i < table_count_; ++i) {
+            const auto hit = tables_[i].find(keys_[i]);
+            if (hit == tables_[i].end()) continue;
+            const auto& ids = hit->second.ids;
+            active_.push_back({ids.data(), ids.data() + ids.size()});
+            planned += ids.size();
+        }
+        std::sort(active_.begin(), active_.end(), [](Cursor a, Cursor b) {
+            return a.end - a.begin < b.end - b.begin;
+        });
+        // Visit IDs in descending order, so a later tie cannot win. With R
+        // lists left, a winner needs a hit in the first R-k (rare-first).
+        // The last k lists alone can only tie. Skip their IDs above the pivot.
+        while (active_.size() > best.k) {
+            const size_t prefix = active_.size() - best.k;
+            Id pivot = active_[0].newest();
+            for (size_t i = 1; i < prefix; ++i)
+                pivot = std::max(pivot, active_[i].newest());
+            size_t hits = 0, live = 0;
+            for (auto cur : active_) {
+                if (cur.newest() > pivot)
+                    cur.end = std::upper_bound(cur.begin, cur.end, pivot);
+                if (cur.end != cur.begin && cur.newest() == pivot) {
+                    --cur.end;
+                    ++hits;
+                }
+                if (cur.end != cur.begin) active_[live++] = cur;
+            }
+            active_.resize(live);
+            if (hits > best.k) {
+                best.id = pivot;
+                best.k = hits;
+                best.rank = best.checks;
+            }
+            best.checks += hits;
+        }
+        best.pruned = planned - best.checks;
+        return best;
+    }
+
     Match searchTier(size_t begin, size_t end, size_t tier, bool rank_all) {
         Match best;
         votes_.clear();
@@ -147,10 +205,10 @@ class BaselineIndex {
             for (size_t j = 0; j < limit; ++j) {
                 votes_.credit(b.newest(j), best);
                 // Argus accounts for every retained entry, including ties.
-                if (!argus_ && !(oracle_ && rank_all) && best.k == end - begin) return best;
+                if (!argus_ && !oracle_ && best.k == end - begin) return best;
             }
         }
-        if (oracle_ && rank_all) votes_.rank(ranked_);
+        if (oracle_ && rank_all) votes_.rank(ranked_, oracle_cap_);
         return best;
     }
 
@@ -165,6 +223,7 @@ public:
           threshold_(c.insert_threshold), lower_(c.lower), monitor_(c.monitor), cap_(c.bucket_cap),
           table_count_(c.scheme == "dedup-lz4" || c.scheme == "bepro-j" ? 0 :
                        palantir_ ? 13 : sf_ ? c.sf_count : count_),
+          oracle_cap_(c.oracle_max_candidates), prune_oracle_(oracle_ && c.prune),
           ada_(c), tables_(first_ ? 0 : table_count_), newest_(first_ ? table_count_ : 0),
           limits_(ipdps_ || adaptive_ ? table_count_ : 0, 1) {
         if (!cap_ || !monitor_) throw std::invalid_argument("invalid bucket cap or monitor");
@@ -199,6 +258,7 @@ public:
     Match searchPrepared(bool rank_all = true) {
         ranked_.clear();
         if (keys_.empty()) return {};
+        if (prune_oracle_ && !rank_all) return searchOracle();
         if (!palantir_) return searchTier(0, table_count_, 0, rank_all);
         Match m = searchTier(0, 3, 1, false);
         if (m.id == no_id) m = searchTier(3, 7, 2, false);
@@ -234,6 +294,8 @@ public:
                 stats_.logical += sizeof(uint64_t);
             }
             Bucket& b = entry.first->second;
+            // Pipeline IDs increase strictly. Fall back for other callers.
+            if (prune_oracle_ && !b.ids.empty() && b.ids.back() >= id) prune_oracle_ = false;
             if (argus_ && b.ids.size() == cap_) {
                 b.ids[b.oldest] = id;
                 if (++b.oldest == cap_) b.oldest = 0;

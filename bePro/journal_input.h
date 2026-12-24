@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -17,12 +19,21 @@
 namespace journal {
 
 class InputStream {
+    struct RefFd {
+        const int fd;
+        explicit RefFd(const std::filesystem::path& path) : fd(::open(path.c_str(), O_RDONLY)) {
+            if (fd < 0) throw std::runtime_error("cannot open input segment: " + path.string());
+        }
+        RefFd(const RefFd&) = delete;
+        RefFd& operator=(const RefFd&) = delete;
+        ~RefFd() { ::close(fd); }
+    };
     struct Segment {
         std::filesystem::path path;
         uint64_t start = 0;
         uint64_t end = 0;
         uint64_t size = 0;
-        int ref_fd = -1;
+        std::shared_ptr<RefFd> ref_fd;
     };
 
     static constexpr size_t max_open_fds = 128;
@@ -30,6 +41,7 @@ class InputStream {
     std::vector<Segment> segments_;
     std::vector<uint64_t> ends_;
     std::vector<size_t> open_refs_;
+    std::mutex refs_mutex_;
     uint64_t total_size_ = 0;
     int seq_fd_ = -1;
     size_t seq_seg_ = 0;
@@ -71,31 +83,28 @@ class InputStream {
         }
     }
 
-    int getRefFd(size_t idx) {
+    void prepareReferences() {
+        if (segments_.size() <= max_open_fds)
+            for (auto& seg : segments_) seg.ref_fd = std::make_shared<RefFd>(seg.path);
+        else open_refs_.reserve(max_open_fds);
+    }
+
+    // Pin the descriptor until the reader finishes, even if another worker
+    // evicts this segment. Only the LRU update is serialized.
+    std::shared_ptr<RefFd> getRefFd(size_t idx) {
+        std::lock_guard<std::mutex> lock(refs_mutex_);
         Segment& seg = segments_[idx];
-        if (seg.ref_fd >= 0) {
-            if (segments_.size() > max_open_fds) {
-                auto it = std::find(open_refs_.begin(), open_refs_.end(), idx);
-                if (it != open_refs_.end()) {
-                    open_refs_.erase(it);
-                    open_refs_.push_back(idx);
-                }
+        if (seg.ref_fd) {
+            open_refs_.erase(std::find(open_refs_.begin(), open_refs_.end(), idx));
+        } else {
+            if (open_refs_.size() >= max_open_fds) {
+                segments_[open_refs_.front()].ref_fd.reset();
+                open_refs_.erase(open_refs_.begin());
             }
-            return seg.ref_fd;
+            seg.ref_fd = std::make_shared<RefFd>(seg.path);
         }
-        if (open_refs_.size() >= max_open_fds) {
-            const size_t victim = open_refs_.front();
-            open_refs_.erase(open_refs_.begin());
-            if (segments_[victim].ref_fd >= 0) {
-                ::close(segments_[victim].ref_fd);
-                segments_[victim].ref_fd = -1;
-            }
-        }
-        const int fd = ::open(seg.path.c_str(), O_RDONLY);
-        if (fd < 0) throw std::runtime_error("cannot open input segment: " + seg.path.string());
-        seg.ref_fd = fd;
         open_refs_.push_back(idx);
-        return fd;
+        return seg.ref_fd;
     }
 
     void addSegment(const std::filesystem::path& p, const std::string& trace_csv,
@@ -110,7 +119,7 @@ class InputStream {
             throw std::runtime_error("cannot open input: " + p.string());
         if (sz > UINT64_MAX - total_size_)
             throw std::runtime_error("logical input stream size overflow");
-        segments_.push_back(Segment{p, total_size_, total_size_ + sz, sz, -1});
+        segments_.push_back(Segment{p, total_size_, total_size_ + sz, sz, {}});
         total_size_ += sz;
         ends_.push_back(total_size_);
     }
@@ -122,14 +131,10 @@ public:
 
     ~InputStream() { close(); }
 
+    // The owner opens before dispatching reads and closes after all readers finish.
     void close() noexcept {
         closeSeq();
-        for (Segment& seg : segments_) {
-            if (seg.ref_fd >= 0) {
-                ::close(seg.ref_fd);
-                seg.ref_fd = -1;
-            }
-        }
+        for (Segment& seg : segments_) seg.ref_fd.reset();
         open_refs_.clear();
     }
 
@@ -140,6 +145,7 @@ public:
         if (!is_manifest) {
             if (max_files) throw std::invalid_argument("--max-files requires --manifest");
             addSegment(std::filesystem::path(path), trace_csv, false, 0);
+            prepareReferences();
             return;
         }
         const std::filesystem::path manifest_path(path);
@@ -193,6 +199,7 @@ public:
         }
         if (in.bad()) throw std::runtime_error("manifest read error");
         if (segments_.empty()) throw std::runtime_error("manifest contains no input files");
+        prepareReferences();
     }
 
     size_t segmentCount() const noexcept { return segments_.size(); }
@@ -245,7 +252,9 @@ public:
             if (idx >= segments_.size()) throw std::runtime_error("short reference read");
             const Segment& seg = segments_[idx];
             if (pos >= seg.end) { ++idx; continue; }
-            const int fd = getRefFd(idx);
+            std::shared_ptr<RefFd> pin;
+            if (segments_.size() > max_open_fds) pin = getRefFd(idx);
+            const int fd = pin ? pin->fd : seg.ref_fd->fd;
             const size_t chunk = static_cast<size_t>(std::min<uint64_t>(len - done, seg.end - pos));
             size_t seg_done = 0;
             while (seg_done < chunk) {

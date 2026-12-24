@@ -1,12 +1,16 @@
 #pragma once
 
 #include <cerrno>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <unistd.h>
 
@@ -45,14 +49,144 @@ class Pipeline {
     std::vector<Record> records;
     std::unordered_multimap<uint64_t, Id> hashes;
     std::vector<uint64_t> latency;
-    std::vector<char> base, trial, delta, compressed, restored;
+    std::vector<char> compressed, restored;
     InputStream stream;
     bool started = false;
     static constexpr size_t max_len = FASTCDC_MAX_SIZE;
     static constexpr size_t inf = SIZE_MAX;
 
+    struct Result {
+        size_t d = inf, first = inf, top = inf, failed = 0;
+        Id winner = no_id;
+
+        bool improve(size_t cost, Id id) {
+            if (cost < d || (cost != inf && cost == d && id > winner)) {
+                d = cost;
+                winner = id;
+                return true;
+            }
+            return false;
+        }
+    };
+    struct Scratch {
+        std::vector<char> base, trial, best_delta;
+        Result result;
+        Scratch() : base(max_len), trial(2 * max_len + 4096), best_delta(trial.size()) {}
+    } main_scratch;
+
+    struct Batch {
+        const char* target;
+        size_t len;
+        const Id* ids;
+        size_t tries, lanes;
+    };
+
+    // The caller participates as lane zero. Only serial attempts update stage
+    // timers here. The catalog and ranked IDs stay immutable until all lanes finish.
+    void evaluate(const Batch& batch, size_t lane, Scratch& buf) {
+        Result& result = buf.result;
+        result = {};
+        const bool serial = batch.lanes == 1;
+        for (size_t j = lane; j < batch.tries; j += batch.lanes) {
+            const Id id = batch.ids[j];
+            const Record& r = records.at(id);
+            if (c.max_chain_depth && r.depth >= c.max_chain_depth)
+                throw std::logic_error("ineligible reference");
+            Clock::time_point start;
+            if (serial) start = Clock::now();
+            stream.pread(r.offset, buf.base.data(), r.len);
+            if (serial) {
+                s.ns[ReadBase] += since(start);
+                start = Clock::now();
+            }
+            const int d = xdelta3_compress_bounded(batch.target, int(batch.len), buf.base.data(),
+                int(r.len), buf.trial.data(), int(buf.trial.size()), 1);
+            if (serial) s.ns[Delta] += since(start);
+            if (d <= 0) { ++result.failed; continue; }
+            const size_t cost = size_t(d) + c.metadata;
+            if (!j) result.first = cost;
+            if (j < c.top_k) result.top = std::min(result.top, cost);
+            if (result.improve(cost, id)) buf.trial.swap(buf.best_delta);
+        }
+    }
+
+    // Each persistent worker has one outstanding batch at most. Wake only
+    // workers with work, even when the configured thread count is large.
+    class Worker {
+        std::mutex mutex;
+        std::condition_variable changed;
+        const Batch* job = nullptr;
+        bool stop = false;
+        std::exception_ptr error;
+        Scratch scratch;
+        std::thread thread;
+
+    public:
+        Worker(Pipeline& pipeline, size_t lane) : thread([this, &pipeline, lane] {
+            std::unique_lock<std::mutex> lock(mutex);
+            for (;;) {
+                changed.wait(lock, [this] { return job || stop; });
+                if (stop) return;
+                lock.unlock();
+                try { pipeline.evaluate(*job, lane, scratch); }
+                catch (...) { error = std::current_exception(); }
+                lock.lock();
+                job = nullptr;
+                changed.notify_one();
+            }
+        }) {}
+        ~Worker() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stop = true;
+            }
+            changed.notify_one();
+            thread.join();
+        }
+        void dispatch(const Batch& batch) {
+            std::lock_guard<std::mutex> lock(mutex);
+            job = &batch;
+            changed.notify_one();
+        }
+        Scratch& finish(std::exception_ptr& failure) {
+            std::unique_lock<std::mutex> lock(mutex);
+            changed.wait(lock, [this] { return !job; });
+            if (error && !failure) failure = error;
+            return scratch;
+        }
+    };
+    std::vector<std::unique_ptr<Worker>> workers;
+
+    void evaluateParallel(const Batch& batch) {
+        const auto start = Clock::now();
+        // Create the pool once, before publishing the first stack-owned batch.
+        if (workers.empty()) {
+            const size_t count = c.oracle_max_candidates ?
+                std::min(c.threads, c.oracle_max_candidates) : c.threads;
+            workers.reserve(count - 1);
+            for (size_t i = 1; i < count; ++i)
+                workers.push_back(std::make_unique<Worker>(*this, i));
+        }
+        for (size_t i = 0; i < batch.lanes - 1; ++i) workers[i]->dispatch(batch);
+        std::exception_ptr failure;
+        try { evaluate(batch, 0, main_scratch); }
+        catch (...) { failure = std::current_exception(); }
+        Result& best = main_scratch.result;
+        for (size_t i = 0; i < batch.lanes - 1; ++i) {
+            Scratch& buf = workers[i]->finish(failure);
+            if (failure) continue;
+            best.failed += buf.result.failed;
+            best.top = std::min(best.top, buf.result.top);
+            if (best.improve(buf.result.d, buf.result.winner))
+                main_scratch.best_delta.swap(buf.best_delta);
+        }
+        if (failure) std::rethrow_exception(failure);
+        // Includes concurrent reference I/O exactly once, in wall time.
+        s.ns[Delta] += since(start);
+    }
+
     void read(const Record& r) {
-        stream.pread(r.offset, base.data(), r.len);
+        stream.pread(r.offset, main_scratch.base.data(), r.len);
     }
 
     bool duplicate(const char* p, size_t n) {
@@ -62,26 +196,10 @@ class Pipeline {
             const Record& r = records.at(it->second);
             if (r.len != n) continue;
             read(r);
-            if (!std::memcmp(p, base.data(), n)) return true;
+            if (!std::memcmp(p, main_scratch.base.data(), n)) return true;
         }
         hashes.emplace(h, records.size());
         return false;
-    }
-
-    size_t attempt(const char* p, size_t n, Id id) {
-        const Record& r = records.at(id);
-        if (c.max_chain_depth && r.depth >= c.max_chain_depth)
-            throw std::logic_error("ineligible reference");
-        auto start = Clock::now();
-        read(r);
-        s.ns[ReadBase] += since(start);
-        start = Clock::now();
-        const int d = xdelta3_compress_bounded(p, int(n), base.data(), int(r.len),
-                                                trial.data(), int(trial.size()), 1);
-        s.ns[Delta] += since(start);
-        ++s.attempts;
-        if (d <= 0) { ++s.failed; return inf; }
-        return size_t(d) + c.metadata;
     }
 
     size_t self(const char* p, size_t n) {
@@ -113,8 +231,8 @@ class Pipeline {
             // Induction: every earlier reference has already decoded byte-for-byte.
             const Record& parent = records.at(r.ref);
             read(parent);
-            decoded = xdelta3_compress_bounded(delta.data(), int(bytes - c.metadata),
-                base.data(), int(parent.len), restored.data(), int(restored.size()), 0);
+            decoded = xdelta3_compress_bounded(main_scratch.best_delta.data(), int(bytes - c.metadata),
+                main_scratch.base.data(), int(parent.len), restored.data(), int(restored.size()), 0);
         } else if (bytes < r.len) {
             decoded = LZ4_decompress_safe(compressed.data(), restored.data(),
                                           int(bytes), int(restored.size()));
@@ -133,21 +251,15 @@ class Pipeline {
         const bool accepted = m.id != no_id && (is_j ? gf.admit(m.k) : baseline.admit(m));
         if (!accepted && m.id != no_id) ++s.rejected;
         const bool sampled = oracle && records.size() % c.sample_stride == 0;
-        size_t d = inf, first = inf, top = inf;
-        Id winner = no_id;
         const size_t tries = sampled ? baseline.ranked().size() : size_t(accepted);
+        const size_t lanes = sampled && tries >= 4 ? std::min(c.threads, tries) : 1;
+        const Batch batch{p, n, sampled ? baseline.ranked().data() : &m.id, tries, lanes};
         const uint64_t before = s.ns[Delta] + s.ns[Self];
-        for (size_t j = 0; j < tries; ++j) {
-            const Id id = sampled ? baseline.ranked()[j] : m.id;
-            const size_t cost = attempt(p, n, id);
-            if (!j) first = cost;
-            if (j < c.top_k) top = std::min(top, cost);
-            if (cost < d || (cost != inf && cost == d && id > winner)) {
-                d = cost;
-                winner = id;
-                trial.swap(delta);
-            }
-        }
+        if (lanes > 1) evaluateParallel(batch);
+        else evaluate(batch, 0, main_scratch);
+        const auto& [d, first, top, failed, winner] = main_scratch.result;
+        s.attempts += tries;
+        s.failed += failed;
         const bool leaf = refresh_ctrl.enabled() &&
                           winner != no_id && records.at(winner).depth + 1 >= c.max_chain_depth;
         const bool paired = needsSelf(d, n, sampled, leaf);
@@ -335,8 +447,12 @@ public:
         : c(cfg), is_j(c.scheme == "bepro-j"), dedup_only(c.scheme == "dedup-lz4"),
           oracle(c.scheme == "gear-bestfit"), adaptive(c.scheme == "ada-bepro"),
           extractor(c), index(c), baseline(c), gf(c),
-          budget(c), refresh_ctrl(c), base(max_len), trial(2 * max_len + 4096), delta(trial.size()),
+          budget(c), refresh_ctrl(c),
           compressed(LZ4_compressBound(int(max_len))), restored(max_len) {
+        if (!c.threads || (c.threads > 1 && !oracle))
+            throw std::invalid_argument("--threads must be >= 1 and only gear-bestfit supports parallelism");
+        if (c.oracle_max_candidates && !oracle)
+            throw std::invalid_argument("--oracle-max-candidates is for gear-bestfit only");
         if (!c.window || c.window > UINT32_MAX || !c.cal_period || !(c.lz4_alpha > 0 && c.lz4_alpha <= 1))
             throw std::invalid_argument("invalid window, calibration period or EWMA weight");
         if (adaptive) s.snapshot(baseline.ada());
@@ -372,6 +488,7 @@ public:
             process(buffer.data() + pos, size_t(len), trace);
             pos += size_t(len);
         }
+        workers.clear();
         stream.close();
         s.final_budget = is_j ? budget.value() : 0;
         if (!is_j) {

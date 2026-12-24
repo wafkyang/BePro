@@ -34,6 +34,10 @@ for config in 'argus --argus-bins 19 --bucket-cap 2' 'odess-best --odess-directi
     ' "$dir/cli_variant.csv"
 done
 for config in 'palantir-first --features 11' 'palantir-best --features 13' \
+              'gear-bestfit --threads 0' 'gear-bestfit --threads -1' 'gear-bestfit --threads' \
+              'gear-bestfit --oracle-max-candidates -1' 'gear-bestfit --oracle-max-candidates 1.5' \
+              'gear-bestfit --oracle-max-candidates' 'bepro-j --threads 2' \
+              'bepro-j --oracle-max-candidates 0' 'dedup-lz4 --oracle-max-candidates 4' \
               'finesse-best --features 11' 'finesse-first --sf-count 0' \
               'argus --argus-bins 0' 'argus --argus-bins 1025' 'odess-first --odess-direction bad'; do
     read -r -a args <<< "$config"
@@ -43,6 +47,31 @@ for config in 'palantir-first --features 11' 'palantir-best --features 13' \
     fi
     grep -q '^bepro_journal: ' "$dir/cli_error.txt"
 done
+oracle=(--scheme gear-bestfit --max-chain-depth 0 --top-k 2 --verify-restore --csv)
+"$bin" "$input" "${oracle[@]}" --threads 1 > "$dir/oracle-one.csv"
+"$bin" --manifest "$dir/experiment-manifest.tsv" "${oracle[@]}" --threads 4 \
+    --oracle-max-candidates 0 > "$dir/oracle-four.csv"
+"$bin" "$input" "${oracle[@]}" --threads 4 --oracle-max-candidates 4 > "$dir/oracle-cap.csv"
+awk -F, '
+    FNR==1 {
+        for (i=1;i<=NF;++i) col[$i]=i
+        n=split("stored_bytes delta_blocks oracle_gain_bytes oracle_regret_bytes top_k_regret_bytes top_k_recall_pct verified delta_attempts", keys, " ")
+        next
+    }
+    {
+        ++r
+        if (!$(col["chunks"]) || $(col["verified"])!=$(col["chunks"]) || $(col["delta_errors"])) exit 1
+        for (i=1;i<=n;++i) {
+            if (!(keys[i] in col)) exit 1
+            value=$(col[keys[i]])
+            if (r==1) ref[keys[i]]=value
+            if (r==2 && ("x" value)!=("x" ref[keys[i]])) exit 1
+        }
+        if (r==3 && ($(col["delta_attempts"])>4*$(col["samples"]) ||
+                     $(col["delta_attempts"])>=ref["delta_attempts"])) exit 1
+    }
+    END {if (r!=3) exit 1}
+' "$dir/oracle-one.csv" "$dir/oracle-four.csv" "$dir/oracle-cap.csv"
 # Compare all off spellings with the explicit fixed-margin policy.
 for mode in disabled zero off enabled legacy; do
     case "$mode" in

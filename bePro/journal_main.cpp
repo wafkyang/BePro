@@ -24,6 +24,8 @@ void usage() {
   --argus-bins 12 (independent of --features, --bucket-cap limits each Argus bucket)
   --lower-threshold 2  --insert-threshold 4  --monitor 1024 (IPDPS and Ada default to 5 features)
   --sample-stride 1  --top-k 5 (gear-bestfit)
+  --threads 1 (>=1, parallel sampled gear-bestfit evaluation only)
+  --oracle-max-candidates 0 (gear-bestfit only, 0 = all, positive = approximate ranked prefix)
   --trace-csv PATH  --csv  --baseline-bytes N (independent dedup-lz4 result for fast mode)
 )";
 }
@@ -50,7 +52,7 @@ int main(int argc, char** argv) {
     try {
         Config c;
         bool csv = false, explicit_n = false, min_set = false, max_set = false, explicit_extractor = false;
-        bool mode_set = false, margin_set = false;
+        bool mode_set = false, margin_set = false, oracle_cap_set = false;
         bool bins_set = false, direction_set = false, sf_set = false, width_set = false;
         uint64_t base = 0;
         std::string input;
@@ -102,6 +104,11 @@ int main(int argc, char** argv) {
             else if (flag == "--rabin-window") c.window_size = integer(arg());
             else if (flag == "--sample-stride") c.sample_stride = integer(arg());
             else if (flag == "--top-k") c.top_k = integer(arg());
+            else if (flag == "--threads") c.threads = integer(arg());
+            else if (flag == "--oracle-max-candidates") {
+                c.oracle_max_candidates = integer(arg());
+                oracle_cap_set = true;
+            }
             else if (flag == "--no-rare-first") c.rare_first = false;
             else if (flag == "--no-prune") c.prune = false;
             else if (flag == "--no-adaptive-gf") c.adaptive_gf = false;
@@ -128,6 +135,8 @@ int main(int argc, char** argv) {
             c.scheme != "dedup-lz4" && c.scheme != "gear-bestfit")
             throw std::invalid_argument("unknown scheme " + c.scheme);
         if (bins_set && c.scheme != "argus") throw std::invalid_argument("--argus-bins is for Argus only");
+        if (oracle_cap_set && c.scheme != "gear-bestfit")
+            throw std::invalid_argument("--oracle-max-candidates is for gear-bestfit only");
         if (direction_set && !isOdess(c)) throw std::invalid_argument("--odess-direction is for Odess only");
         if ((sf_set || width_set) && !usesSuperFeatures(c))
             throw std::invalid_argument("configurable SF dimensions require Finesse, N-Trans or Odess");

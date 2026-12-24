@@ -9,6 +9,11 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 input=$1 out=$2 dataset=${3:-data}
 reps=${REPS:-3} profile=${PROFILE:-standard} stride=${ORACLE_STRIDE:-10}
+oracle_cap=${ORACLE_MAX_CANDIDATES:-0}
+[[ ${ORACLE_THREADS:-1} =~ ^[1-9][0-9]*$ && $oracle_cap =~ ^[0-9]+$ ]] || {
+    echo "expected ORACLE_THREADS >= 1 and ORACLE_MAX_CANDIDATES >= 0" >&2
+    exit 2
+}
 [[ -f $input && -r $input && -s $input && $dataset =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || {
     echo "expected readable nonempty file and simple dataset label" >&2
     exit 2
@@ -83,7 +88,11 @@ for ((rep=1;rep<=reps;rep++)); do
     run_case im-off-paired bepro-j --max-chain-depth 2 --bucket-cap 2 --exact-lz4-compare --no-im
     run_case budget-64 bepro-j --budget 64 --no-budget-ctrl
     run_case rabin bepro-j --feature-extractor rabin
-    if ((rep==1)); then run_case gear-bestfit gear-bestfit --exact-lz4-compare --sample-stride "$stride" --top-k 5; fi
+    if ((rep==1)); then
+        oracle_args=(--exact-lz4-compare --sample-stride "$stride" --top-k 5 --threads "${ORACLE_THREADS:-1}")
+        if [[ $oracle_cap =~ [1-9] ]]; then oracle_args+=(--oracle-max-candidates "$oracle_cap"); fi
+        run_case gear-bestfit gear-bestfit "${oracle_args[@]}"
+    fi
     [[ $profile == tc ]] || continue
     run_case argus-6 argus --argus-bins 6
     run_case ada-12 ada-bepro --features 12
